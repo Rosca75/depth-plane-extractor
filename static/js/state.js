@@ -1,0 +1,27 @@
+// state.js — the single source of truth for frontend state (CLAUDE.md §5).
+// Every module reads and writes THIS object; no module keeps private copies
+// of shared state. Wails calls live in api.js, never here.
+
+export const state = {
+  appVersion: "",        // filled at startup from GetAppVersion
+
+  // Loaded image (null until LoadImage succeeds) — mirrors Go's ImageInfo.
+  image: null,           // { path, width, height, workingWidth, workingHeight, inferenceMs }
+
+  // Slicing result — mirrors Go's SliceResult.
+  planes: [],            // [{ id, meanDepth, pixelShare }]
+  selectedPlaneIds: [],  // which plane chips are toggled on
+  invertSelection: false,
+
+  // Tunables (kept in sync with the sliders; defaults match CLAUDE.md §6).
+  planeCount: 0,         // 0 = auto
+  featherPx: 4,
+  morphKernelPx: 7,
+
+  // Export options.
+  exportFormat: "png",
+  jpgBackgroundHex: "#ffffff",
+
+  // UI flags.
+  busy: false,           // true while a backend call is in flight
+};

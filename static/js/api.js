@@ -1,0 +1,67 @@
+// api.js — THE isolation layer for all Go calls (CLAUDE.md §5).
+// This is the only module allowed to touch window.go. Every function here is
+// a thin wrapper around one bound Go method, returning that method's Promise.
+// If the bridge ever changes shape, this is the only file to edit.
+
+// go() resolves the bound App object lazily, with a clear error if the Wails
+// runtime has not injected window.go (e.g. when opened in a plain browser).
+function go() {
+  const app = window.go?.main?.App;
+  if (!app) throw new Error("Wails bridge not available (window.go.main.App is undefined)");
+  return app;
+}
+
+/** Returns the app version string, e.g. "0.0.1". Proves the bridge works. */
+export function apiGetAppVersion() {
+  return go().GetAppVersion();
+}
+
+/** Opens the native file dialog; resolves to the chosen path ("" if cancelled). */
+export function apiSelectImageFile() {
+  return go().SelectImageFile();
+}
+
+/** Loads + decodes an image and runs depth inference; resolves to ImageInfo. */
+export function apiLoadImage(path) {
+  return go().LoadImage(path);
+}
+
+/** Slices the cached depth map into planes; resolves to SliceResult. */
+export function apiSlicePlanes(req) {
+  return go().SlicePlanes(req);
+}
+
+/** Suggests the best plane count; resolves to KSuggestion. */
+export function apiSuggestPlaneCount() {
+  return go().SuggestPlaneCount();
+}
+
+/** Renders the current selection; resolves to a base64 PNG string. */
+export function apiGetPlanePreview(req) {
+  return go().GetPlanePreview(req);
+}
+
+/** Exports the selection to disk; resolves to ExportResult. */
+export function apiExportPlanes(req) {
+  return go().ExportPlanes(req);
+}
+
+/** Copies the selection to the Windows clipboard as transparent PNG. */
+export function apiCopyPlanesToClipboard(req) {
+  return go().CopyPlanesToClipboard(req);
+}
+
+/** Loads smartplanedetection_default.json; resolves to Settings. */
+export function apiLoadSettings() {
+  return go().LoadSettings();
+}
+
+/** Saves Settings to smartplanedetection_default.json. */
+export function apiSaveSettings(settings) {
+  return go().SaveSettings(settings);
+}
+
+/** Reveals a file in Windows Explorer. */
+export function apiOpenOutputFolder(path) {
+  return go().OpenOutputFolder(path);
+}

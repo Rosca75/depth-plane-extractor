@@ -1,0 +1,46 @@
+name: CI
+
+# Runs on every push / pull request against main.
+# NOTE: CI never runs depth inference — the ONNX model and onnxruntime
+# libraries are not available here (they ship only in the release zip).
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+
+      - name: Download dependencies
+        run: go mod download
+
+      - name: Vet
+        run: go vet ./...
+
+      # gofmt exits 0 even when files need formatting, so we fail explicitly
+      # if it prints anything. Skipped on Windows (no bash line endings drama).
+      - name: Check formatting
+        if: matrix.os != 'windows-latest'
+        run: |
+          UNFORMATTED=$(gofmt -l .)
+          if [ -n "$UNFORMATTED" ]; then
+            echo "These files need gofmt:"
+            echo "$UNFORMATTED"
+            exit 1
+          fi
+
+      - name: Build
+        run: go build -v ./...

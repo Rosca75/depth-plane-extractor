@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Smart Depth-Plane Extractor</title>
+  <!-- No /static/ prefix: fs.Sub in main.go strips it (CLAUDE.md §5) -->
+  <link rel="stylesheet" href="css/base.css" />
+  <link rel="stylesheet" href="css/layout.css" />
+  <link rel="stylesheet" href="css/components.css" />
+</head>
+<body>
+  <div id="app" class="app-grid">
+
+    <!-- ══ Zone 1: top bar ══════════════════════════════════════════════ -->
+    <header class="top-bar">
+      <button id="btn-open" class="btn btn-primary" disabled title="Available in a later build phase">
+        Open image…
+      </button>
+      <span id="image-path" class="image-path" title="">No image loaded</span>
+      <div class="top-bar-right">
+        <button id="btn-auto-k" class="btn" disabled title="Available in a later build phase">
+          Auto-detect planes
+        </button>
+        <span id="app-version" class="app-version">v…</span>
+      </div>
+    </header>
+
+    <!-- ══ Zone 2: preview area ═════════════════════════════════════════ -->
+    <main class="preview-area">
+      <div id="preview-drop-hint" class="drop-hint">
+        <div class="drop-hint-icon">🖼️</div>
+        <p>Open an image to begin</p>
+        <p class="drop-hint-sub">JPG or PNG · depth planes are computed locally, nothing leaves your machine</p>
+      </div>
+      <img id="preview-image" class="preview-image hidden" alt="Plane preview" />
+    </main>
+
+    <!-- ══ Zone 3: settings panel ═══════════════════════════════════════ -->
+    <aside class="settings-panel">
+      <section class="panel-section">
+        <h2>Planes</h2>
+        <label class="field">
+          <span class="field-label">Plane count <span id="plane-count-value" class="field-value">Auto</span></span>
+          <input id="plane-count" type="range" min="0" max="6" step="1" value="0" disabled />
+        </label>
+        <div id="plane-chips" class="plane-chips">
+          <!-- Plane chips are rendered here by planes.js once an image is sliced -->
+          <span class="plane-chips-empty">No planes yet</span>
+        </div>
+        <label class="field field-inline">
+          <input id="invert-selection" type="checkbox" disabled />
+          <span>Invert selection</span>
+        </label>
+      </section>
+
+      <section class="panel-section">
+        <h2>Edges</h2>
+        <label class="field">
+          <span class="field-label">Feather <span id="feather-value" class="field-value">4 px</span></span>
+          <input id="feather" type="range" min="0" max="50" step="1" value="4" disabled />
+        </label>
+        <label class="field">
+          <span class="field-label">Morphology kernel <span id="morph-value" class="field-value">7 px</span></span>
+          <input id="morph-kernel" type="range" min="0" max="21" step="1" value="7" disabled />
+        </label>
+      </section>
+
+      <section class="panel-section">
+        <h2>Export</h2>
+        <label class="field">
+          <span class="field-label">Format</span>
+          <select id="export-format" disabled>
+            <option value="png">PNG (transparent)</option>
+            <option value="jpg">JPG (on background)</option>
+          </select>
+        </label>
+        <label class="field">
+          <span class="field-label">JPG background</span>
+          <input id="jpg-background" type="color" value="#ffffff" disabled />
+        </label>
+        <div class="button-row">
+          <button id="btn-copy" class="btn" disabled title="Available in a later build phase">Copy</button>
+          <button id="btn-export" class="btn btn-primary" disabled title="Available in a later build phase">Export…</button>
+        </div>
+        <button id="btn-save-settings" class="btn btn-ghost" disabled title="Available in a later build phase">
+          Save settings
+        </button>
+      </section>
+    </aside>
+
+  </div>
+
+  <!-- Toast container: transient notifications appended here by components.js -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <!-- Entry point — ES module, no build step, no npm (CLAUDE.md §5) -->
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

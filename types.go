@@ -1,0 +1,127 @@
+// types.go — shared API types, the pipeline cache, and job state.
+//
+// RULE (CLAUDE.md §4): this file contains types ONLY — no logic, no methods
+// with behaviour. Every field that crosses the Go ↔ JavaScript bridge carries
+// a `json:"…"` tag, because Wails serialises structs to JSON and the frontend
+// expects camelCase keys.
+package main
+
+import (
+	"image"
+	"sync"
+)
+
+// ---------------------------------------------------------------------------
+// API types — returned to / received from the JavaScript frontend
+// ---------------------------------------------------------------------------
+
+// ImageInfo describes a freshly loaded image: the original file, the size of
+// the downscaled working copy used for previews, and how long depth inference
+// took (shown in the UI as feedback).
+type ImageInfo struct {
+	Path          string `json:"path"`          // absolute path of the source file
+	Width         int    `json:"width"`         // original pixel width
+	Height        int    `json:"height"`        // original pixel height
+	WorkingWidth  int    `json:"workingWidth"`  // working-copy width (≤ 2048 px longest edge)
+	WorkingHeight int    `json:"workingHeight"` // working-copy height
+	InferenceMs   int64  `json:"inferenceMs"`   // depth inference duration in milliseconds
+}
+
+// SliceRequest asks the backend to slice the cached depth map into planes.
+type SliceRequest struct {
+	PlaneCount int   `json:"planeCount"` // number of depth planes (k in k-means)
+	Seed       int64 `json:"seed"`       // RNG seed for the reproducible subsample
+}
+
+// PlaneInfo describes one depth plane produced by slicing.
+type PlaneInfo struct {
+	ID         int     `json:"id"`         // 0 = nearest plane (highest depth value)
+	MeanDepth  float64 `json:"meanDepth"`  // centroid depth in [0,1], 1 = closest
+	PixelShare float64 `json:"pixelShare"` // fraction of image pixels in this plane
+}
+
+// SliceResult is the outcome of a SlicePlanes call.
+type SliceResult struct {
+	PlaneCount int         `json:"planeCount"` // the k actually used
+	Planes     []PlaneInfo `json:"planes"`     // one entry per plane, nearest first
+}
+
+// KSuggestion carries the auto-detected plane count and the silhouette score
+// for every candidate k, so the UI can show why a k was suggested.
+type KSuggestion struct {
+	BestK  int             `json:"bestK"`  // suggested plane count (user can override)
+	Scores map[int]float64 `json:"scores"` // silhouette score per candidate k (2..6)
+}
+
+// PreviewRequest describes what the preview (or clipboard copy) should show.
+type PreviewRequest struct {
+	PlaneIDs      []int   `json:"planeIds"`      // which planes to include
+	FeatherPx     float64 `json:"featherPx"`     // Gaussian feather sigma in pixels
+	Invert        bool    `json:"invert"`        // true = show everything EXCEPT PlaneIDs
+	BackgroundHex string  `json:"backgroundHex"` // background colour for JPG previews, e.g. "#ffffff"
+}
+
+// ExportRequest extends PreviewRequest with the on-disk output options.
+type ExportRequest struct {
+	PreviewRequest        // embedded: same plane selection + feather as preview
+	Format         string `json:"format"`     // "png" (transparent) or "jpg" (on background)
+	OutputPath     string `json:"outputPath"` // destination file; "" = auto next to source
+}
+
+// ExportResult reports where the export landed and how big it is.
+type ExportResult struct {
+	OutputPath string `json:"outputPath"` // absolute path of the written file
+	Width      int    `json:"width"`      // exported pixel width
+	Height     int    `json:"height"`     // exported pixel height
+	FileSize   int64  `json:"fileSize"`   // size on disk in bytes
+}
+
+// Settings mirrors smartplanedetection_default.json, loaded from / saved to
+// the directory containing the executable (CLAUDE.md §7.5).
+type Settings struct {
+	PlaneCount       int     `json:"planeCount"`       // 0 = auto (use SuggestPlaneCount)
+	FeatherPx        float64 `json:"featherPx"`        // Gaussian feather sigma, default 4
+	MorphKernelPx    int     `json:"morphKernelPx"`    // morphology kernel size, default 7
+	KRangeMin        int     `json:"kRangeMin"`        // auto-k sweep lower bound, default 2
+	KRangeMax        int     `json:"kRangeMax"`        // auto-k sweep upper bound, default 6
+	ExportFormat     string  `json:"exportFormat"`     // "png" or "jpg"
+	JpgBackgroundHex string  `json:"jpgBackgroundHex"` // background colour for JPG export
+	LastDirectory    string  `json:"lastDirectory"`    // last folder an image was opened from
+}
+
+// ---------------------------------------------------------------------------
+// Pipeline cache — internal, never crosses the JS bridge (CLAUDE.md §3)
+// ---------------------------------------------------------------------------
+
+// pipelineCache stores the result of each pipeline stage so a stage is only
+// recomputed when its own inputs change. Stage 2 (depth inference, 1–2 s) in
+// particular must run exactly once per loaded image (CLAUDE.md §7.2).
+//
+// Fields only — the logic that fills and invalidates this cache lives in
+// depth.go / slicer.go / mask.go, not here.
+type pipelineCache struct {
+	// mu guards every field below. Bound methods can be called concurrently
+	// by the frontend, so all cache access must hold this mutex.
+	mu sync.Mutex
+
+	// --- Stage 1: decode + working copy ---
+	sourcePath    string      // absolute path of the loaded image
+	original      image.Image // full-resolution decoded image (EXIF-corrected)
+	working       image.Image // downscaled copy, ≤ 2048 px longest edge
+	workingWidth  int         // cached working-copy dimensions
+	workingHeight int
+
+	// --- Stage 2: depth inference (never recomputed on settings change) ---
+	depth []float32 // per-pixel relative depth at working size, row-major, [0,1], 1 = near
+
+	// --- Stage 3: k-means slicing ---
+	planeCount int       // the k the label map below was computed with
+	seed       int64     // RNG seed used for the subsample
+	labels     []int     // per-pixel plane index at working size, row-major
+	centroids  []float64 // cluster centroids, descending (plane 0 = nearest)
+
+	// --- Stage 4: masks (keyed by feather / kernel / selection) ---
+	featherPx     float64           // feather the cached masks were built with
+	morphKernelPx int               // morphology kernel the masks were built with
+	masks         map[int][]float32 // planeID → soft mask at working size, row-major
+}

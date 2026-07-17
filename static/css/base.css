@@ -1,0 +1,51 @@
+/* base.css — design tokens, reset, typography. Dark theme, compact and
+   functional — same aesthetic as pptx-compressor. */
+
+:root {
+  /* Palette */
+  --bg: #16181d;            /* window background */
+  --bg-raised: #1e2128;     /* panels, top bar */
+  --bg-inset: #101216;      /* preview well */
+  --border: #2c313a;
+  --text: #e4e7ec;
+  --text-dim: #8b93a1;
+  --accent: #4f8cff;        /* primary action */
+  --accent-hover: #6ba1ff;
+  --danger: #e5534b;
+  --ok: #46a758;
+
+  /* Sizing */
+  --radius: 6px;
+  --gap: 10px;
+  --topbar-h: 48px;
+  --panel-w: 300px;
+
+  /* Type */
+  --font: "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, monospace;
+}
+
+/* Minimal reset */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; height: 100%; }
+
+body {
+  font-family: var(--font);
+  font-size: 13px;
+  color: var(--text);
+  background: var(--bg);
+  overflow: hidden;             /* the app grid manages its own scrolling */
+  -webkit-user-select: none;    /* feels native, not like a web page */
+  user-select: none;
+}
+
+h2 {
+  margin: 0 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.hidden { display: none !important; }

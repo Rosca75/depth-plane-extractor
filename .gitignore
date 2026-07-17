@@ -1,0 +1,30 @@
+build/bin/
+smart-depth-plane-extractor
+*.exe
+*.o
+*.a
+*.so
+*.test
+*.out
+node_modules/
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini
+coverage.out
+coverage.html
+*.coverprofile
+vendor/
+# Large runtime artefacts — shipped in the release zip, never committed
+models/*.onnx
+onnxruntime*.dll
+onnxruntime*.so
+onnxruntime*.dylib
+# User settings and test output
+smartplanedetection_default.json
+testdata/output/
+samples/

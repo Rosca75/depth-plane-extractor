@@ -1,0 +1,83 @@
+name: Release
+
+# Builds the Windows binary and assembles the self-contained release zip
+# (exe + onnxruntime.dll + ONNX model + README-FIRST.txt) whenever a v* tag
+# is pushed.
+on:
+  push:
+    tags:
+      - "v*"
+
+env:
+  # Pinned ONNX Runtime version — keep in sync with models/README.md.
+  ONNXRUNTIME_VERSION: "1.20.1"
+  # Depth Anything V2 Small ONNX export, pinned release.
+  MODEL_URL: "https://github.com/fabio-sim/Depth-Anything-ONNX/releases/download/v2.0.0/depth_anything_v2_vits.onnx"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
+
+      - name: Build Windows binary
+        run: wails build -platform windows/amd64
+
+      - name: Assemble release zip
+        shell: pwsh
+        run: |
+          # Stage everything the app needs at runtime in one folder, so the
+          # zip extracts to a working install: exe + dll + model must stay
+          # together (see README-FIRST.txt).
+          New-Item -ItemType Directory -Path stage/models | Out-Null
+          Copy-Item build/bin/smart-depth-plane-extractor.exe stage/
+
+          # onnxruntime.dll from the official Microsoft release, pinned above.
+          $ortZip = "onnxruntime-win-x64-$env:ONNXRUNTIME_VERSION.zip"
+          Invoke-WebRequest -Uri "https://github.com/microsoft/onnxruntime/releases/download/v$env:ONNXRUNTIME_VERSION/$ortZip" -OutFile $ortZip
+          Expand-Archive $ortZip -DestinationPath ort
+          Copy-Item "ort/onnxruntime-win-x64-$env:ONNXRUNTIME_VERSION/lib/onnxruntime.dll" stage/
+
+          # Depth Anything V2 Small model (~95 MB), pinned release.
+          Invoke-WebRequest -Uri $env:MODEL_URL -OutFile stage/models/depth_anything_v2_vits.onnx
+
+          # Explain the layout to whoever unzips this.
+          @"
+          Smart Depth-Plane Extractor — Windows 64-bit
+          ============================================
+
+          This zip contains three things that MUST stay together in the same
+          folder layout:
+
+            smart-depth-plane-extractor.exe        the application
+            onnxruntime.dll                        ONNX Runtime v$env:ONNXRUNTIME_VERSION (Microsoft)
+            models\depth_anything_v2_vits.onnx     Depth Anything V2 Small (Apache 2.0)
+
+          Extract the whole zip to any folder and run the exe. If the dll or
+          the model is moved away from the exe, the app will show an error
+          explaining what is missing.
+          "@ | Set-Content stage/README-FIRST.txt
+
+          Compress-Archive -Path stage/* -DestinationPath smart-depth-plane-extractor-win64.zip
+
+      - name: Upload release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          files: smart-depth-plane-extractor-win64.zip
