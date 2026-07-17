@@ -1,39 +1,171 @@
-// export.go — writing results to disk and to the Windows clipboard.
+// export.go — writing results to disk and preparing full-resolution output.
 //
-// Pipeline stage 5 at FULL resolution (preview ≠ export, CLAUDE.md §7.3):
-// masks are rebuilt against the original-size depth map and the feather sigma
-// scales proportionally (σ_export = σ_preview × originalWidth / workingWidth).
-// This file is a SKELETON until BUILD.md Phase 5.
+// Preview ≠ export (CLAUDE.md §7.3): the preview works on the ≤ 2048 px
+// working copy, but exports must be at ORIGINAL resolution. Re-slicing a
+// full-resolution depth map could diverge from what the preview showed, so
+// the validated approach (BUILD.md Phase 4) is:
+//
+//  1. upscale the WORKING-COPY LABEL MAP to original size (nearest-neighbour —
+//     labels are categories, interpolating them would invent planes),
+//  2. rebuild morphology + feather at original resolution with the parameters
+//     scaled by originalWidth / workingWidth.
+//
+// This guarantees the export matches the preview exactly, just sharper.
 package main
 
-import "image"
+import (
+	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+)
 
-// composePlanes will apply the selected soft masks to the source image and
-// return an RGBA image: transparent where no selected plane covers the pixel.
-// TODO(BUILD.md Phase 5): implement the alpha composite.
-func composePlanes(src image.Image, masks map[int][]float32, planeIDs []int, invert bool) (*image.RGBA, error) {
-	return nil, nil
+// jpegQuality is the encoder quality for JPG exports (BUILD.md Phase 4.2).
+const jpegQuality = 92
+
+// ---------------------------------------------------------------------------
+// Full-resolution mask rebuild
+// ---------------------------------------------------------------------------
+
+// upscaleLabelsNearest resizes a label map with nearest-neighbour sampling.
+// Labels are plane IDs (categories) — nearest-neighbour is the only resize
+// that cannot produce a label that never existed.
+func upscaleLabelsNearest(labels []int, sw, sh, dw, dh int) []int {
+	out := make([]int, dw*dh)
+	for y := 0; y < dh; y++ {
+		// Map the destination row centre back into source coordinates.
+		sy := y * sh / dh
+		if sy >= sh {
+			sy = sh - 1
+		}
+		for x := 0; x < dw; x++ {
+			sx := x * sw / dw
+			if sx >= sw {
+				sx = sw - 1
+			}
+			out[y*dw+x] = labels[sy*sw+sx]
+		}
+	}
+	return out
 }
 
-// writePNG will save an RGBA image as a transparent PNG, refusing to
-// overwrite an existing file without explicit confirmation (CLAUDE.md §7.1).
-// TODO(BUILD.md Phase 5): implement the PNG writer.
-func writePNG(img *image.RGBA, path string) (ExportResult, error) {
-	return ExportResult{}, nil
+// buildFullResMask rebuilds the stage-4 selection mask at original resolution:
+// upscaled labels + morphology/feather parameters scaled proportionally
+// (σ_export = σ_preview × originalWidth / workingWidth, same for the kernel).
+func buildFullResMask(labels []int, workW, workH, origW, origH int, req PreviewRequest) []float32 {
+	fullLabels := upscaleLabelsNearest(labels, workW, workH, origW, origH)
+	scale := float64(origW) / float64(workW)
+	scaledKernel := int(float64(req.MorphKernelPx)*scale + 0.5)
+	scaledFeather := req.FeatherPx * scale
+	return BuildSelectionMask(fullLabels, origW, origH,
+		req.PlaneIDs, scaledKernel, req.Invert, scaledFeather)
 }
 
-// writeJPG will flatten an RGBA image onto the given background colour
-// (backgroundHex, e.g. "#ffffff") and save it as JPG.
-// TODO(BUILD.md Phase 5): implement the JPG-on-background writer.
-func writeJPG(img *image.RGBA, path string, backgroundHex string) (ExportResult, error) {
-	return ExportResult{}, nil
+// ---------------------------------------------------------------------------
+// Output naming (BUILD.md Phase 4.2)
+// ---------------------------------------------------------------------------
+
+// exportFileName derives the output file name from the source image and the
+// selection: single plane → <name>_plane<i>, multiple → <name>_planes<i-j-k>,
+// inverted selections get an extra _inv suffix. The file lands NEXT TO the
+// source image (CLAUDE.md §7.1) — never overwriting it, since the extension
+// suffix always differs from the source name.
+func exportFileName(srcPath string, planeIDs []int, invert bool, format string) string {
+	dir := filepath.Dir(srcPath)
+	base := strings.TrimSuffix(filepath.Base(srcPath), filepath.Ext(srcPath))
+
+	ids := append([]int(nil), planeIDs...)
+	sort.Ints(ids)
+	var sel string
+	if len(ids) == 1 {
+		sel = fmt.Sprintf("_plane%d", ids[0])
+	} else {
+		parts := make([]string, len(ids))
+		for i, id := range ids {
+			parts[i] = fmt.Sprintf("%d", id)
+		}
+		sel = "_planes" + strings.Join(parts, "-")
+	}
+	if invert {
+		sel += "_inv"
+	}
+
+	ext := ".png"
+	if format == "jpg" {
+		ext = ".jpg"
+	}
+	return filepath.Join(dir, base+sel+ext)
 }
 
-// copyPNGToClipboard will place PNG bytes on the Windows clipboard using the
-// REGISTERED "PNG" clipboard format so PowerPoint pastes with transparency
-// (CF_DIB alone loses alpha). Implemented with golang.org/x/sys/windows
-// syscalls — no cgo, no extra dependencies (CLAUDE.md §7.4).
-// TODO(BUILD.md Phase 5): implement the clipboard syscalls (Windows only).
-func copyPNGToClipboard(pngBytes []byte) error {
+// ---------------------------------------------------------------------------
+// Colour parsing & file writers
+// ---------------------------------------------------------------------------
+
+// parseHexColor turns "#rrggbb" (case-insensitive, '#' optional) into an
+// opaque NRGBA colour. An empty string means white — the sensible default
+// background for a JPG.
+func parseHexColor(hex string) (color.NRGBA, error) {
+	s := strings.TrimPrefix(strings.TrimSpace(hex), "#")
+	if s == "" {
+		return color.NRGBA{R: 255, G: 255, B: 255, A: 255}, nil
+	}
+	if len(s) != 6 {
+		return color.NRGBA{}, fmt.Errorf("invalid colour %q (want #rrggbb)", hex)
+	}
+	var r, g, b uint8
+	if _, err := fmt.Sscanf(s, "%02x%02x%02x", &r, &g, &b); err != nil {
+		return color.NRGBA{}, fmt.Errorf("invalid colour %q (want #rrggbb)", hex)
+	}
+	return color.NRGBA{R: r, G: g, B: b, A: 255}, nil
+}
+
+// checkOverwrite enforces the never-overwrite rule (CLAUDE.md §7.1): writing
+// over an existing file requires the request's explicit overwrite flag, which
+// the UI only sets after the user confirmed.
+func checkOverwrite(path string, overwrite bool) error {
+	if _, err := os.Stat(path); err == nil && !overwrite {
+		return fmt.Errorf("file already exists: %s (confirm overwrite to replace it)", path)
+	}
 	return nil
+}
+
+// writePNGFile encodes a transparent NRGBA image to disk and reports the
+// resulting size. The caller has already run the overwrite check.
+func writePNGFile(img *image.NRGBA, path string) (int64, error) {
+	f, err := os.Create(path)
+	if err != nil {
+		return 0, fmt.Errorf("cannot create %s: %w", path, err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, img); err != nil {
+		return 0, fmt.Errorf("PNG encode failed: %w", err)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	return info.Size(), nil
+}
+
+// writeJPGFile encodes an opaque RGBA image (already composited on its
+// background colour) to disk at the fixed export quality.
+func writeJPGFile(img *image.RGBA, path string) (int64, error) {
+	f, err := os.Create(path)
+	if err != nil {
+		return 0, fmt.Errorf("cannot create %s: %w", path, err)
+	}
+	defer f.Close()
+	if err := jpeg.Encode(f, img, &jpeg.Options{Quality: jpegQuality}); err != nil {
+		return 0, fmt.Errorf("JPG encode failed: %w", err)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	return info.Size(), nil
 }

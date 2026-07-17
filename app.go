@@ -17,7 +17,10 @@ import (
 	"image"
 	"image/png"
 	"log"
+	"os"
+	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"sort"
 	"time"
 
@@ -300,20 +303,92 @@ func encodePreviewPNG(img image.Image) (string, error) {
 	return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
 }
 
-// ExportPlanes will rebuild the selected masks at ORIGINAL resolution
-// (preview ≠ export, CLAUDE.md §7.3) and write a transparent PNG or a JPG on
-// the chosen background colour next to the source image.
-// TODO(BUILD.md Phase 5): implement full-resolution export.
-func (a *App) ExportPlanes(req ExportRequest) (ExportResult, error) {
-	return ExportResult{}, nil
+// fullResSelection rebuilds the current selection at ORIGINAL resolution:
+// it returns the full-resolution source image plus the selection mask built
+// from the upscaled label map with proportionally scaled parameters (§7.3).
+func (a *App) fullResSelection(req PreviewRequest) (*image.RGBA, []float32, string, error) {
+	a.cache.mu.Lock()
+	defer a.cache.mu.Unlock()
+	if a.cache.original == nil {
+		return nil, nil, "", fmt.Errorf("no image loaded — open an image first")
+	}
+	if a.cache.labels == nil {
+		return nil, nil, "", fmt.Errorf("planes not sliced yet — call SlicePlanes first")
+	}
+	if len(req.PlaneIDs) == 0 && !req.Invert {
+		return nil, nil, "", fmt.Errorf("no planes selected — toggle at least one plane chip")
+	}
+
+	original := a.cache.original.(*image.RGBA)
+	origW, origH := original.Bounds().Dx(), original.Bounds().Dy()
+	mask := buildFullResMask(a.cache.labels, a.cache.workingWidth, a.cache.workingHeight,
+		origW, origH, req)
+	return original, mask, a.cache.sourcePath, nil
 }
 
-// CopyPlanesToClipboard will place a full-resolution transparent PNG on the
-// Windows clipboard using the registered "PNG" clipboard format, so pasting
-// into PowerPoint preserves transparency (CF_DIB alone would lose alpha).
-// TODO(BUILD.md Phase 5): implement via golang.org/x/sys/windows syscalls.
+// ExportPlanes rebuilds the selected masks at ORIGINAL resolution (preview ≠
+// export, CLAUDE.md §7.3) and writes a transparent PNG or a JPG on the chosen
+// background colour next to the source image.
+func (a *App) ExportPlanes(req ExportRequest) (ExportResult, error) {
+	if req.Format != "png" && req.Format != "jpg" {
+		return ExportResult{}, fmt.Errorf("unknown export format %q (want \"png\" or \"jpg\")", req.Format)
+	}
+
+	original, mask, sourcePath, err := a.fullResSelection(req.PreviewRequest)
+	if err != nil {
+		return ExportResult{}, err
+	}
+
+	// Resolve the destination and enforce the never-overwrite rule (§7.1).
+	outPath := req.OutputPath
+	if outPath == "" {
+		outPath = exportFileName(sourcePath, req.PlaneIDs, req.Invert, req.Format)
+	}
+	if err := checkOverwrite(outPath, req.Overwrite); err != nil {
+		return ExportResult{}, err
+	}
+
+	start := time.Now()
+	var size int64
+	if req.Format == "png" {
+		size, err = writePNGFile(ApplyAlpha(original, mask), outPath)
+	} else {
+		bg, cerr := parseHexColor(req.BackgroundHex)
+		if cerr != nil {
+			return ExportResult{}, cerr
+		}
+		size, err = writeJPGFile(CompositeOnColor(original, mask, bg), outPath)
+	}
+	if err != nil {
+		return ExportResult{}, err
+	}
+	log.Printf("export: %s (%d bytes) in %d ms", outPath, size, time.Since(start).Milliseconds())
+
+	return ExportResult{
+		OutputPath: outPath,
+		Width:      original.Bounds().Dx(),
+		Height:     original.Bounds().Dy(),
+		FileSize:   size,
+	}, nil
+}
+
+// CopyPlanesToClipboard places a full-resolution transparent PNG on the
+// Windows clipboard using the registered "PNG" clipboard format (plus a
+// CF_DIBV5 fallback), so pasting into PowerPoint preserves transparency
+// (CF_DIB alone would lose alpha — CLAUDE.md §7.4).
 func (a *App) CopyPlanesToClipboard(req PreviewRequest) error {
-	return nil
+	original, mask, _, err := a.fullResSelection(req)
+	if err != nil {
+		return err
+	}
+
+	// Build the transparent cut-out and its PNG encoding in memory.
+	cutout := ApplyAlpha(original, mask)
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, cutout); err != nil {
+		return fmt.Errorf("failed to encode clipboard PNG: %w", err)
+	}
+	return copyPNGToClipboard(buf.Bytes(), cutout)
 }
 
 // LoadSettings will read smartplanedetection_default.json from the directory
@@ -331,9 +406,22 @@ func (a *App) SaveSettings(s Settings) error {
 	return nil
 }
 
-// OpenOutputFolder will reveal the exported file in Windows Explorer
-// (explorer.exe /select,<path>).
-// TODO(BUILD.md Phase 5): implement Explorer reveal.
+// OpenOutputFolder reveals the exported file in the system file manager.
+// On Windows that is `explorer /select,<path>` — Explorer opens the parent
+// folder with the file highlighted.
 func (a *App) OpenOutputFolder(path string) error {
-	return nil
+	if _, err := os.Stat(path); err != nil {
+		return fmt.Errorf("file not found: %s", path)
+	}
+	switch goruntime.GOOS {
+	case "windows":
+		// Note: explorer exits with a non-zero code even on success, so we
+		// only Start it and don't check the exit status.
+		return exec.Command("explorer", "/select,"+path).Start()
+	case "darwin":
+		return exec.Command("open", "-R", path).Start()
+	default:
+		// Linux has no universal "reveal" — open the containing directory.
+		return exec.Command("xdg-open", filepath.Dir(path)).Start()
+	}
 }

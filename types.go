@@ -67,6 +67,7 @@ type ExportRequest struct {
 	PreviewRequest        // embedded: same plane selection + feather as preview
 	Format         string `json:"format"`     // "png" (transparent) or "jpg" (on background)
 	OutputPath     string `json:"outputPath"` // destination file; "" = auto next to source
+	Overwrite      bool   `json:"overwrite"`  // must be true to replace an existing file (§7.1)
 }
 
 // ExportResult reports where the export landed and how big it is.
