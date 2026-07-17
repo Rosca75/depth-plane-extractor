@@ -140,19 +140,69 @@ func (a *App) LoadImage(path string) (ImageInfo, error) {
 	}, nil
 }
 
-// SlicePlanes will run seeded 1-D k-means over the cached depth map
-// (stage 3) and return one PlaneInfo per depth plane, nearest first.
-// TODO(BUILD.md Phase 3): implement k-means slicing over the cached depth.
+// defaultSeed is the RNG seed used when the frontend doesn't request a
+// specific one (SliceRequest.Seed == 0). Any fixed value works — what matters
+// is that slicing the same image twice gives the same planes (§6.4).
+const defaultSeed = 42
+
+// SlicePlanes runs seeded 1-D k-means over the cached depth map (stage 3)
+// and returns one PlaneInfo per depth plane, nearest first.
+//
+// Caching rule (CLAUDE.md §3): if the label map was already computed with the
+// same planeCount and seed, it is returned from cache without re-clustering.
 func (a *App) SlicePlanes(req SliceRequest) (SliceResult, error) {
-	return SliceResult{}, nil
+	if req.Seed == 0 {
+		req.Seed = defaultSeed
+	}
+	if req.PlaneCount < 2 || req.PlaneCount > 12 {
+		return SliceResult{}, fmt.Errorf("plane count %d out of range (2–12)", req.PlaneCount)
+	}
+
+	a.cache.mu.Lock()
+	defer a.cache.mu.Unlock()
+	if len(a.cache.depth) == 0 {
+		return SliceResult{}, fmt.Errorf("no image loaded — open an image first")
+	}
+
+	// Stage-3 cache hit: same image (cache is replaced wholesale on load),
+	// same k, same seed → the existing label map is still valid.
+	if a.cache.labels == nil || a.cache.planeCount != req.PlaneCount || a.cache.seed != req.Seed {
+		labels, centroids, err := kMeans1D(a.cache.depth, req.PlaneCount, req.Seed)
+		if err != nil {
+			return SliceResult{}, err
+		}
+		a.cache.labels = labels
+		a.cache.centroids = centroids
+		a.cache.planeCount = req.PlaneCount
+		a.cache.seed = req.Seed
+		// New labels invalidate the stage-4 mask cache.
+		a.cache.masks = nil
+	}
+
+	return SliceResult{
+		PlaneCount: req.PlaneCount,
+		Planes:     planeStats(a.cache.depth, a.cache.labels, req.PlaneCount),
+	}, nil
 }
 
-// SuggestPlaneCount will sweep k = 2..6 with a silhouette score over the
-// cached depth subsample and return the best k as a suggestion the user can
-// always override.
-// TODO(BUILD.md Phase 3): implement the silhouette-score sweep.
+// SuggestPlaneCount sweeps k = 2..6 with a silhouette score over the cached
+// depth subsample and returns the best k as a SUGGESTION plus the full score
+// table — the user always has the final word (§6.5).
 func (a *App) SuggestPlaneCount() (KSuggestion, error) {
-	return KSuggestion{}, nil
+	a.cache.mu.Lock()
+	depth := a.cache.depth
+	a.cache.mu.Unlock()
+	if len(depth) == 0 {
+		return KSuggestion{}, fmt.Errorf("no image loaded — open an image first")
+	}
+
+	// The sweep only READS the depth map (which is immutable once cached),
+	// so it runs outside the lock and never blocks a preview call.
+	bestK, scores, err := silhouetteSweep(depth, 2, 6, defaultSeed)
+	if err != nil {
+		return KSuggestion{}, err
+	}
+	return KSuggestion{BestK: bestK, Scores: scores}, nil
 }
 
 // GetPlanePreview will composite the currently selected planes over a
