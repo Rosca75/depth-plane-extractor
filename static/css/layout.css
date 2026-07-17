@@ -52,6 +52,8 @@
   background: var(--bg-inset);
   overflow: hidden;
   position: relative;
+  /* Marks this zone as a Wails file-drop target (see main.go DragAndDrop) */
+  --wails-drop-target: drop;
 }
 
 .drop-hint {

@@ -65,3 +65,17 @@ export function apiSaveSettings(settings) {
 export function apiOpenOutputFolder(path) {
   return go().OpenOutputFolder(path);
 }
+
+/**
+ * Registers a native file-drop handler. Wails delivers the REAL filesystem
+ * paths of dropped files (a plain browser drop event never has them).
+ * `callback(paths)` receives an array of absolute paths.
+ * window.runtime is the Wails runtime bridge — like window.go it may only be
+ * touched inside this isolation layer (CLAUDE.md §5).
+ */
+export function apiOnFileDrop(callback) {
+  const rt = window.runtime;
+  if (!rt?.OnFileDrop) return; // e.g. opened in a plain browser — no drop support
+  // `true` = only elements styled with --wails-drop-target accept the drop.
+  rt.OnFileDrop((x, y, paths) => callback(paths), true);
+}

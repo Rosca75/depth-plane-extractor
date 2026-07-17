@@ -54,6 +54,12 @@ func main() {
 			// Serve the embedded frontend files to the WebView.
 			Assets: staticFS,
 		},
+		// Enable native file drag-and-drop: dropping a file onto the window
+		// gives the frontend its REAL filesystem path (a plain browser drop
+		// would only give file contents, never the path the backend needs).
+		DragAndDrop: &options.DragAndDrop{
+			EnableFileDrop: true,
+		},
 		// OnStartup runs once the runtime is ready; we store the context so
 		// bound methods can call Wails runtime APIs (dialogs, events, …).
 		OnStartup: app.startup,
