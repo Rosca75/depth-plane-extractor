@@ -10,12 +10,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
+	"image"
+	"image/png"
+	"log"
 	"path/filepath"
+	"sort"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
+	xdraw "golang.org/x/image/draw"
 )
 
 // appVersion is the single version constant, displayed in the UI top bar.
@@ -127,7 +134,8 @@ func (a *App) LoadImage(path string) (ImageInfo, error) {
 	a.cache.planeCount = 0 // stage 3 not computed yet for this image
 	a.cache.labels = nil
 	a.cache.centroids = nil
-	a.cache.masks = nil
+	a.cache.maskKey = ""
+	a.cache.mask = nil
 	a.cache.mu.Unlock()
 
 	return ImageInfo{
@@ -176,7 +184,8 @@ func (a *App) SlicePlanes(req SliceRequest) (SliceResult, error) {
 		a.cache.planeCount = req.PlaneCount
 		a.cache.seed = req.Seed
 		// New labels invalidate the stage-4 mask cache.
-		a.cache.masks = nil
+		a.cache.maskKey = ""
+		a.cache.mask = nil
 	}
 
 	return SliceResult{
@@ -205,12 +214,90 @@ func (a *App) SuggestPlaneCount() (KSuggestion, error) {
 	return KSuggestion{BestK: bestK, Scores: scores}, nil
 }
 
-// GetPlanePreview will composite the currently selected planes over a
-// transparent checkerboard at preview resolution (stages 4–5) and return the
-// result as a base64-encoded PNG string for the <img> in the preview zone.
-// TODO(BUILD.md Phase 4): implement mask build + preview composite.
+// previewMaxEdge caps the preview PNG's longest edge (CLAUDE.md §3 stage 5):
+// the preview <img> never needs more pixels than the window can show.
+const previewMaxEdge = 1200
+
+// maskCacheKey canonicalises the stage-4 inputs into a comparable string.
+// Two requests with the same key are guaranteed to produce the same mask.
+func maskCacheKey(planeIDs []int, morphKernelPx int, invert bool, featherPx float64) string {
+	ids := append([]int(nil), planeIDs...) // copy before sorting — don't mutate the request
+	sort.Ints(ids)
+	return fmt.Sprintf("%v|k%d|i%t|f%.3f", ids, morphKernelPx, invert, featherPx)
+}
+
+// GetPlanePreview composites the currently selected planes over a transparent
+// checkerboard at preview resolution (stages 4–5) and returns the result as a
+// base64-encoded PNG string for the <img> in the preview zone.
 func (a *App) GetPlanePreview(req PreviewRequest) (string, error) {
-	return "", nil
+	a.cache.mu.Lock()
+	defer a.cache.mu.Unlock()
+	if a.cache.working == nil {
+		return "", fmt.Errorf("no image loaded — open an image first")
+	}
+	working := a.cache.working.(*image.RGBA)
+	w, h := a.cache.workingWidth, a.cache.workingHeight
+
+	// Nothing selected and not inverted: show the untouched working image so
+	// the user always sees SOMETHING sensible (frontend contract, BUILD.md).
+	if len(req.PlaneIDs) == 0 && !req.Invert {
+		return encodePreviewPNG(downscaleForPreview(working))
+	}
+	if a.cache.labels == nil {
+		return "", fmt.Errorf("planes not sliced yet — call SlicePlanes first")
+	}
+
+	// Stage 4: build (or reuse) the combined selection mask. The cache key
+	// covers every input that affects the mask, so a settings change that
+	// doesn't touch the mask (e.g. only the background colour) is free.
+	key := maskCacheKey(req.PlaneIDs, req.MorphKernelPx, req.Invert, req.FeatherPx)
+	maskStart := time.Now()
+	if a.cache.maskKey != key {
+		a.cache.mask = BuildSelectionMask(a.cache.labels, w, h,
+			req.PlaneIDs, req.MorphKernelPx, req.Invert, req.FeatherPx)
+		a.cache.maskKey = key
+	}
+	maskMs := time.Since(maskStart).Milliseconds()
+
+	// Stage 5: composite over the checkerboard and downscale for the UI.
+	compositeStart := time.Now()
+	composed := CompositeOnCheckerboard(working, a.cache.mask)
+	preview := downscaleForPreview(composed)
+	encoded, err := encodePreviewPNG(preview)
+	compositeMs := time.Since(compositeStart).Milliseconds()
+
+	// Stage timing log (BUILD.md Phase 3.6) — keeps the <150 ms performance
+	// promise honest without cluttering the UI.
+	log.Printf("preview: mask %d ms, composite+encode %d ms (key %s)", maskMs, compositeMs, key)
+	return encoded, err
+}
+
+// downscaleForPreview shrinks an image so its longest edge is ≤ previewMaxEdge,
+// using CatmullRom like every other resize in the pipeline.
+func downscaleForPreview(img *image.RGBA) *image.RGBA {
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	longest := w
+	if h > longest {
+		longest = h
+	}
+	if longest <= previewMaxEdge {
+		return img
+	}
+	scale := float64(previewMaxEdge) / float64(longest)
+	nw, nh := int(float64(w)*scale+0.5), int(float64(h)*scale+0.5)
+	dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
+	xdraw.CatmullRom.Scale(dst, dst.Bounds(), img, img.Bounds(), xdraw.Src, nil)
+	return dst
+}
+
+// encodePreviewPNG turns an image into the base64 string the frontend drops
+// straight into an <img src="data:image/png;base64,…">.
+func encodePreviewPNG(img image.Image) (string, error) {
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return "", fmt.Errorf("failed to encode preview PNG: %w", err)
+	}
+	return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
 }
 
 // ExportPlanes will rebuild the selected masks at ORIGINAL resolution

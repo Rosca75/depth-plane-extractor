@@ -57,6 +57,7 @@ type KSuggestion struct {
 type PreviewRequest struct {
 	PlaneIDs      []int   `json:"planeIds"`      // which planes to include
 	FeatherPx     float64 `json:"featherPx"`     // Gaussian feather sigma in pixels
+	MorphKernelPx int     `json:"morphKernelPx"` // morphology kernel size in pixels (0 = skip)
 	Invert        bool    `json:"invert"`        // true = show everything EXCEPT PlaneIDs
 	BackgroundHex string  `json:"backgroundHex"` // background colour for JPG previews, e.g. "#ffffff"
 }
@@ -120,8 +121,10 @@ type pipelineCache struct {
 	labels     []int     // per-pixel plane index at working size, row-major
 	centroids  []float64 // cluster centroids, descending (plane 0 = nearest)
 
-	// --- Stage 4: masks (keyed by feather / kernel / selection) ---
-	featherPx     float64           // feather the cached masks were built with
-	morphKernelPx int               // morphology kernel the masks were built with
-	masks         map[int][]float32 // planeID → soft mask at working size, row-major
+	// --- Stage 4: combined selection mask ---
+	// The mask is built from (planeIDs, morphKernelPx, invert, featherPx);
+	// maskKey is a canonical string of those inputs so a repeat request with
+	// identical settings reuses the cached mask instead of rebuilding it.
+	maskKey string
+	mask    []float32 // soft selection mask at working size, row-major
 }
