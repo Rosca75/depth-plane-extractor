@@ -391,19 +391,25 @@ func (a *App) CopyPlanesToClipboard(req PreviewRequest) error {
 	return copyPNGToClipboard(buf.Bytes(), cutout)
 }
 
-// LoadSettings will read smartplanedetection_default.json from the directory
-// containing the executable, if it exists, and return the stored settings.
-// TODO(BUILD.md Phase 6): implement settings load (settings.go).
+// LoadSettings reads smartplanedetection_default.json from the directory
+// containing the executable and returns the stored settings — or the factory
+// defaults when the file is missing or corrupt. A corrupt file surfaces as a
+// warning in the log, never as a crash (BUILD.md Phase 6.1); the returned
+// settings are always usable.
 func (a *App) LoadSettings() (Settings, error) {
-	return Settings{}, nil
+	s, err := loadSettingsFile()
+	if err != nil {
+		// Defaults still work — log the problem and hand the UI usable values.
+		log.Printf("settings: %v", err)
+	}
+	return s, nil
 }
 
-// SaveSettings will write the given settings to
-// smartplanedetection_default.json next to the executable, preserving any
-// unknown fields already present in the file (CLAUDE.md §7.5).
-// TODO(BUILD.md Phase 6): implement settings save (settings.go).
+// SaveSettings writes the given settings to smartplanedetection_default.json
+// next to the executable, preserving any unknown fields already present in
+// the file (CLAUDE.md §7.5).
 func (a *App) SaveSettings(s Settings) error {
-	return nil
+	return saveSettingsFile(s)
 }
 
 // OpenOutputFolder reveals the exported file in the system file manager.
