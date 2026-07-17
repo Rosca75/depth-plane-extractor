@@ -11,6 +11,11 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
+	"time"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // appVersion is the single version constant, displayed in the UI top bar.
@@ -27,6 +32,12 @@ type App struct {
 	// cache holds the staged image-processing pipeline results so that
 	// slider changes never re-run expensive stages (CLAUDE.md §3).
 	cache pipelineCache
+
+	// engine is the ONNX depth engine, created once in startup(). If creation
+	// failed (missing DLL or model), engine is nil and engineErr holds the
+	// actionable message the UI shows instead of crashing (CLAUDE.md §3).
+	engine    *DepthEngine
+	engineErr error
 }
 
 // NewApp constructs an empty App. Called exactly once from main().
@@ -39,6 +50,19 @@ func NewApp() *App {
 // for all later runtime calls (dialogs, events, clipboard, …).
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+
+	// Create the depth engine once, from files NEXT TO THE EXECUTABLE
+	// (models/README.md): <exeDir>/onnxruntime.dll and
+	// <exeDir>/models/depth_anything_v2_vits.onnx. A failure here is stored,
+	// not fatal — LoadImage returns the actionable message to the UI.
+	exeDir, err := executableDir()
+	if err != nil {
+		a.engineErr = err
+		return
+	}
+	modelPath := filepath.Join(exeDir, "models", modelFileName)
+	dllPath := filepath.Join(exeDir, onnxRuntimeLibraryName())
+	a.engine, a.engineErr = NewDepthEngine(modelPath, dllPath)
 }
 
 // GetAppVersion returns the application version string shown in the UI.
@@ -48,19 +72,72 @@ func (a *App) GetAppVersion() string {
 	return appVersion
 }
 
-// SelectImageFile will open the native Windows "Open file" dialog, filtered
-// to *.jpg / *.jpeg / *.png, and return the chosen path ("" if cancelled).
-// TODO(BUILD.md Phase 1): implement using the Wails runtime dialog API.
+// SelectImageFile opens the native "Open file" dialog, filtered to
+// *.jpg / *.jpeg / *.png, and returns the chosen path ("" if cancelled —
+// cancelling is not an error, the frontend simply does nothing).
 func (a *App) SelectImageFile() (string, error) {
-	return "", nil
+	return runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "Open image",
+		Filters: []runtime.FileFilter{
+			{DisplayName: "Images (*.jpg;*.jpeg;*.png)", Pattern: "*.jpg;*.jpeg;*.png"},
+		},
+	})
 }
 
-// LoadImage will decode the image at `path`, honour its EXIF orientation,
-// build the ≤ 2048 px working copy (stage 1), run ONNX depth inference
-// (stage 2) and fill the pipeline cache. It returns basic metadata for the UI.
-// TODO(BUILD.md Phase 2): implement stages 1–2 (decode + inference + cache).
+// LoadImage decodes the image at `path`, honours its EXIF orientation, builds
+// the ≤ 2048 px working copy (stage 1), runs ONNX depth inference (stage 2)
+// and fills the pipeline cache. A second call replaces the cache wholesale.
+//
+// This is the ONLY place stage 2 runs — inference happens exactly once per
+// loaded image, never on a settings change (CLAUDE.md §7.2).
 func (a *App) LoadImage(path string) (ImageInfo, error) {
-	return ImageInfo{}, nil
+	// Without a working depth engine there is nothing useful we can do —
+	// return the stored actionable message (download URLs and all).
+	if a.engine == nil {
+		if a.engineErr != nil {
+			return ImageInfo{}, a.engineErr
+		}
+		return ImageInfo{}, fmt.Errorf("depth engine is not initialised")
+	}
+
+	// Stage 1: decode + EXIF orientation + working copy.
+	original, err := loadImageFile(path)
+	if err != nil {
+		return ImageInfo{}, err
+	}
+	working := makeWorkingCopy(original)
+
+	// Stage 2: depth inference on the working copy, timed for the UI.
+	start := time.Now()
+	depth, w, h, err := a.engine.Infer(working)
+	if err != nil {
+		return ImageInfo{}, err
+	}
+	inferenceMs := time.Since(start).Milliseconds()
+
+	// Replace the whole cache under lock: a new image invalidates every
+	// downstream stage (labels, masks) as well.
+	a.cache.mu.Lock()
+	a.cache.sourcePath = path
+	a.cache.original = original
+	a.cache.working = working
+	a.cache.workingWidth = w
+	a.cache.workingHeight = h
+	a.cache.depth = depth
+	a.cache.planeCount = 0 // stage 3 not computed yet for this image
+	a.cache.labels = nil
+	a.cache.centroids = nil
+	a.cache.masks = nil
+	a.cache.mu.Unlock()
+
+	return ImageInfo{
+		Path:          path,
+		Width:         original.Bounds().Dx(),
+		Height:        original.Bounds().Dy(),
+		WorkingWidth:  w,
+		WorkingHeight: h,
+		InferenceMs:   inferenceMs,
+	}, nil
 }
 
 // SlicePlanes will run seeded 1-D k-means over the cached depth map
