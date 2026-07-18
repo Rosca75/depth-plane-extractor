@@ -40,22 +40,25 @@ smart-depth-plane-extractor/
 ├── app.go             App struct — all public methods bound to the JS frontend
 ├── types.go           Shared API types + pipeline cache + job state (no logic)
 ├── depth.go           ONNX session lifecycle, preprocessing, inference, depth cache
-├── imageio.go         Image decode, EXIF orientation (hand-rolled APP1 parser), working copy
+├── imageio.go         Image decode, EXIF orientation (hand-rolled APP1 parser), working copy, load options
 ├── slicer.go          1-D k-means over depth, auto-k via silhouette score
-├── mask.go            Plane→mask, morphological open/close, Gaussian feather
-├── export.go          Full-res label upscale, PNG/JPG writers, naming, overwrite guard
-├── clipboard_windows.go  Win32 clipboard: registered "PNG" format + CF_DIBV5 fallback
+├── mask.go            Plane→mask, morphological open/close, Gaussian feather (box-blur approx for large σ)
+├── refine.go          Manual include/exclude toolbox: magic wand, rect, undo/redo op stack
+├── export.go          Output-res label/refine upscale, PNG/JPG writers, naming, overwrite guard
+├── parallel.go        parallelFor helper — splits pixel loops across CPU cores
+├── clipboard_windows.go  Win32 clipboard: registered "PNG" format + CF_DIBV5 fallback, open retry
 ├── clipboard_other.go    Non-Windows stub (keeps the CI build matrix green)
 ├── settings.go        smartplanedetection_default.json load/save
 ├── *_test.go          Unit tests per module
 ├── wails.json         Wails config (name, author, empty frontend:* fields)
 ├── go.mod / go.sum
+├── build/             appicon.png (1024×1024, Wails picks it up at build time)
 ├── models/            README.md only — .onnx and .dll are NOT committed
 ├── .github/workflows/
 │   ├── ci.yml         vet + gofmt + build matrix (ubuntu/windows/macos)
 │   └── release.yml    tag v* → wails build → zip(exe + dll + model) → release
 └── static/            ← active frontend (embedded via //go:embed all:static)
-    ├── index.html     3-zone layout: top bar / preview canvas / settings panel
+    ├── index.html     3-zone layout: top bar / preview canvas / settings panel + dialogs
     ├── css/           base.css, layout.css, components.css
     └── js/
         ├── app.js         entry point
@@ -63,11 +66,13 @@ smart-depth-plane-extractor/
         ├── api.js         ALL window.go.main.App.* calls (isolation layer)
         ├── helpers.js     pure utilities (debounce, formatters)
         ├── components.js  showToast(), showConfirm()
-        ├── image.js       open/load flow
+        ├── image.js       open/load flow, load-options dialog, busy/progress overlay
+        ├── crop.js        PowerPoint-style crop rectangle over the preview
+        ├── refine.js      refine tools (wand/box), undo/redo, wheel zoom + pan
         ├── planes.js      plane chips, selection, invert
         ├── settings.js    sliders + settings JSON load/save
         ├── preview.js     debounced preview refresh loop
-        └── export.js      export to file + clipboard
+        └── export.js      Save-As export + clipboard copy
 ```
 
 ---
@@ -136,14 +141,22 @@ await-with-spinner on `LoadImage` is acceptable.
 |---|---|---|
 | `GetAppVersion` | `() string` | Version constant |
 | `SelectImageFile` | `() (string, error)` | Native open dialog (jpg/jpeg/png) |
-| `LoadImage` | `(path string) (ImageInfo, error)` | Stages 1–2, fill cache |
+| `LoadImage` | `(req LoadRequest) (ImageInfo, error)` | Stages 1–2 with load options (keep / resize % / recompress) |
+| `CropImage` | `(req CropRequest) (ImageInfo, error)` | Crop current image (fractions 0–1), re-run pipeline |
+| `ResetCrop` | `() (ImageInfo, error)` | Restore the uncropped master, re-run pipeline |
 | `SlicePlanes` | `(req SliceRequest) (SliceResult, error)` | Stage 3 |
 | `SuggestPlaneCount` | `() (KSuggestion, error)` | Silhouette sweep k=2..6 |
 | `GetPlanePreview` | `(req PreviewRequest) (string, error)` | Stages 4–5, base64 PNG |
-| `ExportPlanes` | `(req ExportRequest) (ExportResult, error)` | Full-res export |
-| `CopyPlanesToClipboard` | `(req PreviewRequest) error` | Full-res PNG → clipboard |
+| `RefineApply` | `(op RefineRequest) (RefineState, error)` | Wand/rect include/exclude correction |
+| `RefineUndo` / `RefineRedo` / `RefineClear` | `() (RefineState, error)` | Refine history (op replay, 100 deep) |
+| `SelectExportPath` | `(req ExportRequest) (string, error)` | Native Save-As dialog, "" = cancelled |
+| `ExportPlanes` | `(req ExportRequest) (ExportResult, error)` | Output-res export (ScalePct, JpgQuality) |
+| `CopyPlanesToClipboard` | `(req OutputRequest) (CopyResult, error)` | Output-res PNG → clipboard, reports size |
 | `LoadSettings` / `SaveSettings` | | smartplanedetection_default.json |
 | `OpenOutputFolder` | `(path string) error` | Reveal in Explorer |
+
+Long operations (load/export/copy) emit `ProgressEvent` on the Wails event
+bus under `"progress"`; the frontend renders a live bar in the busy overlay.
 
 ### `types.go` — types, cache, state only. No logic.
 
@@ -203,6 +216,13 @@ From the approved Python validation notebook:
    default 7 px (user-adjustable 0–21).
 7. **Feather**: Gaussian blur of the mask, σ = featherPx (default 4,
    range 0–50, the Photoshop-like control — this feature is key).
+   *Implementation note:* above kernel radius 16 the exact convolution is
+   replaced by the standard 3-pass box-blur approximation (W3C SVG spec /
+   Kovesi), keeping cost independent of σ; below that (including the
+   validated default σ = 4) the exact Gaussian kernel runs unchanged.
+8. **Refinements** (item 3): manual wand/rect corrections form a ±1 layer
+   applied after morphology/invert and **before** feathering, upscaled
+   nearest-neighbour at export exactly like the label map.
 
 ## 7. Domain Rules
 
