@@ -21,9 +21,26 @@ export function apiSelectImageFile() {
   return go().SelectImageFile();
 }
 
-/** Loads + decodes an image and runs depth inference; resolves to ImageInfo. */
-export function apiLoadImage(path) {
-  return go().LoadImage(path);
+/**
+ * Loads + decodes an image and runs depth inference; resolves to ImageInfo.
+ * req = { path, resizePct, recompressQuality } — the item-0 load options
+ * (0 = keep as-is for both numeric fields).
+ */
+export function apiLoadImage(req) {
+  return go().LoadImage(req);
+}
+
+/**
+ * Crops the current image to a fractional rect {x0,y0,x1,y1} (0–1) and
+ * re-runs the pipeline on the cropped region; resolves to ImageInfo.
+ */
+export function apiCropImage(rect) {
+  return go().CropImage(rect);
+}
+
+/** Restores the uncropped image and re-runs the pipeline; resolves to ImageInfo. */
+export function apiResetCrop() {
+  return go().ResetCrop();
 }
 
 /** Slices the cached depth map into planes; resolves to SliceResult. */
@@ -46,9 +63,37 @@ export function apiExportPlanes(req) {
   return go().ExportPlanes(req);
 }
 
-/** Copies the selection to the Windows clipboard as transparent PNG. */
+/**
+ * Opens the native "Save as" dialog pre-filled with the derived export name;
+ * resolves to the chosen path ("" if cancelled).
+ */
+export function apiSelectExportPath(req) {
+  return go().SelectExportPath(req);
+}
+
+/** Copies the selection to the Windows clipboard; resolves to CopyResult. */
 export function apiCopyPlanesToClipboard(req) {
   return go().CopyPlanesToClipboard(req);
+}
+
+/** Applies one refine op (wand/rect include/exclude); resolves to RefineState. */
+export function apiRefineApply(op) {
+  return go().RefineApply(op);
+}
+
+/** Undoes the latest refine op; resolves to RefineState. */
+export function apiRefineUndo() {
+  return go().RefineUndo();
+}
+
+/** Re-applies the latest undone refine op; resolves to RefineState. */
+export function apiRefineRedo() {
+  return go().RefineRedo();
+}
+
+/** Drops all refine ops; resolves to RefineState. */
+export function apiRefineClear() {
+  return go().RefineClear();
 }
 
 /** Loads smartplanedetection_default.json; resolves to Settings. */
@@ -78,4 +123,15 @@ export function apiOnFileDrop(callback) {
   if (!rt?.OnFileDrop) return; // e.g. opened in a plain browser — no drop support
   // `true` = only elements styled with --wails-drop-target accept the drop.
   rt.OnFileDrop((x, y, paths) => callback(paths), true);
+}
+
+/**
+ * Subscribes to backend progress events (Wails event bus, "progress").
+ * `callback({ stage, percent, message })` fires while LoadImage, ExportPlanes
+ * or CopyPlanesToClipboard is running, so the UI can show a live bar.
+ */
+export function apiOnProgress(callback) {
+  const rt = window.runtime;
+  if (!rt?.EventsOn) return; // plain browser — no event bus
+  rt.EventsOn("progress", callback);
 }

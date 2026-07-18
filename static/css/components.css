@@ -150,6 +150,23 @@ input:disabled, select:disabled { opacity: 0.45; cursor: not-allowed; }
 
 @keyframes spin { to { transform: rotate(360deg); } }
 
+/* ── Progress bar inside the busy overlay (backend "progress" events) ── */
+.progress-track {
+  width: 220px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.progress-fill {
+  width: 0%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.15s ease-out;
+}
+
 /* ── Preview timing badge ("preview 42 ms", bottom-right corner) ─────── */
 .preview-timing {
   position: absolute;
@@ -160,6 +177,115 @@ input:disabled, select:disabled { opacity: 0.45; cursor: not-allowed; }
   font-family: var(--font-mono);
   pointer-events: none;
 }
+
+/* ── Refine toolbox (item 3) ─────────────────────────────────────────── */
+.tool-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.tool-btn.selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 20%, var(--bg));
+}
+
+/* Rubber band while dragging a refine rectangle. Green = include (add),
+   red = exclude (remove) — the universal editor convention. */
+.refine-band {
+  position: absolute;
+  border: 1.5px dashed var(--ok, #38c172);
+  background: rgba(56, 193, 114, 0.15);
+  pointer-events: none;
+  z-index: 15;
+}
+
+.refine-band.exclude {
+  border-color: var(--danger, #e3342f);
+  background: rgba(227, 52, 47, 0.15);
+}
+
+.panel-hint {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+/* ── Crop overlay (item 1) ───────────────────────────────────────────── */
+.crop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  overflow: hidden; /* clips the crop rect's giant darkening box-shadow */
+  touch-action: none;
+}
+
+.crop-rect {
+  position: absolute;
+  border: 1.5px solid var(--accent);
+  /* One huge shadow darkens everything OUTSIDE the rect — no extra divs. */
+  box-shadow: 0 0 0 100000px rgba(0, 0, 0, 0.55);
+  cursor: move;
+}
+
+.crop-handle {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  background: var(--accent);
+  border: 1.5px solid #fff;
+  border-radius: 2px;
+}
+
+/* Corner + edge handle placement and resize cursors. */
+.crop-handle[data-handle="nw"] { left: -7px;  top: -7px;  cursor: nwse-resize; }
+.crop-handle[data-handle="n"]  { left: calc(50% - 6px); top: -7px; cursor: ns-resize; }
+.crop-handle[data-handle="ne"] { right: -7px; top: -7px;  cursor: nesw-resize; }
+.crop-handle[data-handle="e"]  { right: -7px; top: calc(50% - 6px); cursor: ew-resize; }
+.crop-handle[data-handle="se"] { right: -7px; bottom: -7px; cursor: nwse-resize; }
+.crop-handle[data-handle="s"]  { left: calc(50% - 6px); bottom: -7px; cursor: ns-resize; }
+.crop-handle[data-handle="sw"] { left: -7px;  bottom: -7px; cursor: nesw-resize; }
+.crop-handle[data-handle="w"]  { left: -7px;  top: calc(50% - 6px); cursor: ew-resize; }
+
+/* ── In-app dialogs (load options, item 0) ───────────────────────────── */
+.app-dialog {
+  min-width: 380px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+  color: var(--text);
+}
+
+.app-dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
+
+.app-dialog h3 { margin: 0 0 4px; }
+
+.dialog-sub {
+  margin: 0 0 12px;
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.radio-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  cursor: pointer;
+}
+
+.radio-hint {
+  color: var(--text-dim);
+  font-style: normal;
+  font-size: 11px;
+  margin-left: 6px;
+}
+
+.radio-detail { padding: 0 0 6px 24px; }
+
+.dialog-buttons { margin-top: 14px; }
 
 /* ── Toast action button (e.g. "Open folder" after an export) ────────── */
 .toast-action {

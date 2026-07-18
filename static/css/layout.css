@@ -65,9 +65,19 @@
 .drop-hint p { margin: 4px 0; }
 .drop-hint-sub { font-size: 12px; opacity: 0.7; }
 
+/* preview-frame shrink-wraps the <img>, so overlays with inset:0 (crop rect,
+   refine rubber band) align exactly with the displayed image pixels. */
+.preview-frame {
+  position: relative;
+  display: flex; /* shrink-wraps the img without inline-block baseline gap */
+  max-width: 100%;
+  max-height: 100%;
+}
+
 .preview-image {
   max-width: 100%;
   max-height: 100%;
+  object-fit: contain;
   /* Checkerboard behind transparency, like every image editor */
   background: repeating-conic-gradient(#23262d 0% 25%, #191c22 0% 50%) 0 0 / 20px 20px;
 }

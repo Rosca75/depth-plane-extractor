@@ -10,14 +10,15 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"image"
 	"image/draw"
-	// Registering the decoders: the blank imports below teach image.Decode
-	// how to read JPEG and PNG files. Without them Decode returns
-	// "image: unknown format".
-	_ "image/jpeg"
+	// image/jpeg is imported normally (not blank) because recompressJPEG
+	// encodes/decodes in memory; importing it also registers the decoder for
+	// image.Decode. image/png is decode-registration only.
+	"image/jpeg"
 	_ "image/png"
 	"os"
 
@@ -68,6 +69,40 @@ func toRGBA(src image.Image) *image.RGBA {
 	dst := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
 	// draw.Src copies pixels 1:1 (no alpha blending against the destination).
 	draw.Draw(dst, dst.Bounds(), src, b.Min, draw.Src)
+	return dst
+}
+
+// recompressJPEG implements the "reduce quality" load option (item 0): the
+// image is JPEG-encoded at the requested quality and decoded again, all in
+// memory. The source FILE is never rewritten (§7.1) — only the in-memory copy
+// the pipeline works on loses the fine detail, which shrinks every later
+// export and clipboard encode.
+func recompressJPEG(img *image.RGBA, quality int) (*image.RGBA, error) {
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
+		return nil, fmt.Errorf("in-memory recompress failed: %w", err)
+	}
+	decoded, err := jpeg.Decode(&buf)
+	if err != nil {
+		return nil, fmt.Errorf("in-memory recompress decode failed: %w", err)
+	}
+	return toRGBA(decoded), nil
+}
+
+// resizeRGBA implements the "reduce dimensions" load option (item 0): both
+// edges are scaled by pct/100 with the same CatmullRom kernel used everywhere
+// else in the pipeline.
+func resizeRGBA(img *image.RGBA, pct int) *image.RGBA {
+	w := img.Bounds().Dx() * pct / 100
+	h := img.Bounds().Dy() * pct / 100
+	if w < 1 {
+		w = 1
+	}
+	if h < 1 {
+		h = 1
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	xdraw.CatmullRom.Scale(dst, dst.Bounds(), img, img.Bounds(), xdraw.Src, nil)
 	return dst
 }
 
@@ -218,30 +253,34 @@ func applyOrientation(img *image.RGBA, orientation int) *image.RGBA {
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
 
-	// For every source pixel compute where it lands in the upright image.
-	// This is a plain per-pixel copy — a few ms even on a 24 MP image, and
-	// it only runs once per load, so clarity beats micro-optimisation here.
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			var dx, dy int
-			switch orientation {
-			case 2: // mirrored horizontally
-				dx, dy = w-1-x, y
-			case 3: // rotated 180°
-				dx, dy = w-1-x, h-1-y
-			case 4: // mirrored vertically
-				dx, dy = x, h-1-y
-			case 5: // transposed
-				dx, dy = y, x
-			case 6: // stored rotated 90° CCW → rotate 90° CW to fix
-				dx, dy = h-1-y, x
-			case 7: // transversed
-				dx, dy = h-1-y, w-1-x
-			case 8: // stored rotated 90° CW → rotate 90° CCW to fix
-				dx, dy = y, w-1-x
+	// For every source pixel compute where it lands in the upright image,
+	// copying the 4 RGBA bytes directly between the Pix buffers. Source rows
+	// are independent, so they are split across CPU cores — on a 24 MP phone
+	// photo the RGBAAt/SetRGBA version of this loop took noticeable seconds.
+	parallelFor(h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			src := img.Pix[y*img.Stride : y*img.Stride+w*4]
+			for x := 0; x < w; x++ {
+				var dx, dy int
+				switch orientation {
+				case 2: // mirrored horizontally
+					dx, dy = w-1-x, y
+				case 3: // rotated 180°
+					dx, dy = w-1-x, h-1-y
+				case 4: // mirrored vertically
+					dx, dy = x, h-1-y
+				case 5: // transposed
+					dx, dy = y, x
+				case 6: // stored rotated 90° CCW → rotate 90° CW to fix
+					dx, dy = h-1-y, x
+				case 7: // transversed
+					dx, dy = h-1-y, w-1-x
+				case 8: // stored rotated 90° CW → rotate 90° CCW to fix
+					dx, dy = y, w-1-x
+				}
+				copy(dst.Pix[dy*dst.Stride+dx*4:dy*dst.Stride+dx*4+4], src[x*4:x*4+4])
 			}
-			dst.SetRGBA(dx, dy, img.RGBAAt(x, y))
 		}
-	}
+	})
 	return dst
 }

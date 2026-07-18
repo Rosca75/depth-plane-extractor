@@ -62,9 +62,9 @@ func TestCheckOverwrite(t *testing.T) {
 // TestUpscaleLabelsNearest: a 2×2 label map upscaled 2× must produce clean
 // 2×2 blocks of each label — nearest-neighbour never blends categories.
 func TestUpscaleLabelsNearest(t *testing.T) {
-	labels := []int{0, 1, 2, 3} // 2×2
+	labels := []uint8{0, 1, 2, 3} // 2×2
 	out := upscaleLabelsNearest(labels, 2, 2, 4, 4)
-	want := []int{
+	want := []uint8{
 		0, 0, 1, 1,
 		0, 0, 1, 1,
 		2, 2, 3, 3,
@@ -83,7 +83,7 @@ func TestUpscaleLabelsNearest(t *testing.T) {
 func TestFullResMaskScaling(t *testing.T) {
 	// Working size 8×4: left half plane 0, right half plane 1.
 	const ww, wh = 8, 4
-	labels := make([]int, ww*wh)
+	labels := make([]uint8, ww*wh)
 	for y := 0; y < wh; y++ {
 		for x := ww / 2; x < ww; x++ {
 			labels[y*ww+x] = 1
@@ -92,7 +92,7 @@ func TestFullResMaskScaling(t *testing.T) {
 
 	// No morphology/feather: the full-res mask is the upscaled binary mask.
 	req := PreviewRequest{PlaneIDs: []int{0}}
-	mask := buildFullResMask(labels, ww, wh, 16, 8, req)
+	mask := buildFullResMask(labels, ww, wh, 16, 8, req, nil)
 	if len(mask) != 16*8 {
 		t.Fatalf("mask length %d, want %d", len(mask), 16*8)
 	}
@@ -112,8 +112,8 @@ func TestFullResMaskScaling(t *testing.T) {
 	// scaled σ=2 must produce (approximately) the same value at corresponding
 	// positions — that is what "export matches preview, just sharper" means.
 	reqF := PreviewRequest{PlaneIDs: []int{0}, FeatherPx: 1}
-	workMask := BuildSelectionMask(labels, ww, wh, []int{0}, 0, false, 1)
-	fullMask := buildFullResMask(labels, ww, wh, 16, 8, reqF)
+	workMask := BuildSelectionMask(labels, ww, wh, []int{0}, 0, false, 1, nil)
+	fullMask := buildFullResMask(labels, ww, wh, 16, 8, reqF, nil)
 	// Compare the value one working-pixel left of the edge with the value two
 	// full-res pixels left of the edge (same physical position).
 	wv := workMask[1*ww+(ww/2-1)]

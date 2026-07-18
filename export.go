@@ -25,8 +25,9 @@ import (
 	"strings"
 )
 
-// jpegQuality is the encoder quality for JPG exports (BUILD.md Phase 4.2).
-const jpegQuality = 92
+// defaultJpegQuality is the encoder quality for JPG exports when the request
+// doesn't carry an explicit quality (BUILD.md Phase 4.2 default).
+const defaultJpegQuality = 92
 
 // ---------------------------------------------------------------------------
 // Full-resolution mask rebuild
@@ -35,35 +36,71 @@ const jpegQuality = 92
 // upscaleLabelsNearest resizes a label map with nearest-neighbour sampling.
 // Labels are plane IDs (categories) — nearest-neighbour is the only resize
 // that cannot produce a label that never existed.
-func upscaleLabelsNearest(labels []int, sw, sh, dw, dh int) []int {
-	out := make([]int, dw*dh)
-	for y := 0; y < dh; y++ {
-		// Map the destination row centre back into source coordinates.
-		sy := y * sh / dh
-		if sy >= sh {
-			sy = sh - 1
-		}
-		for x := 0; x < dw; x++ {
-			sx := x * sw / dw
-			if sx >= sw {
-				sx = sw - 1
+func upscaleLabelsNearest(labels []uint8, sw, sh, dw, dh int) []uint8 {
+	out := make([]uint8, dw*dh)
+	parallelFor(dh, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			// Map the destination row centre back into source coordinates.
+			sy := y * sh / dh
+			if sy >= sh {
+				sy = sh - 1
 			}
-			out[y*dw+x] = labels[sy*sw+sx]
+			srcRow := labels[sy*sw : (sy+1)*sw]
+			dstRow := out[y*dw : (y+1)*dw]
+			for x := 0; x < dw; x++ {
+				sx := x * sw / dw
+				if sx >= sw {
+					sx = sw - 1
+				}
+				dstRow[x] = srcRow[sx]
+			}
 		}
-	}
+	})
+	return out
+}
+
+// upscaleFloatNearest resizes a float32 plane with nearest-neighbour sampling
+// — used for the refine layer, whose values are the categories +1/0/−1
+// (interpolating them would invent half-refinements).
+func upscaleFloatNearest(src []float32, sw, sh, dw, dh int) []float32 {
+	out := make([]float32, dw*dh)
+	parallelFor(dh, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			sy := y * sh / dh
+			if sy >= sh {
+				sy = sh - 1
+			}
+			srcRow := src[sy*sw : (sy+1)*sw]
+			dstRow := out[y*dw : (y+1)*dw]
+			for x := 0; x < dw; x++ {
+				sx := x * sw / dw
+				if sx >= sw {
+					sx = sw - 1
+				}
+				dstRow[x] = srcRow[sx]
+			}
+		}
+	})
 	return out
 }
 
 // buildFullResMask rebuilds the stage-4 selection mask at original resolution:
-// upscaled labels + morphology/feather parameters scaled proportionally
-// (σ_export = σ_preview × originalWidth / workingWidth, same for the kernel).
-func buildFullResMask(labels []int, workW, workH, origW, origH int, req PreviewRequest) []float32 {
+// upscaled labels (+ upscaled refine layer) + morphology/feather parameters
+// scaled proportionally (σ_export = σ_preview × originalWidth / workingWidth,
+// same for the kernel).
+func buildFullResMask(labels []uint8, workW, workH, origW, origH int,
+	req PreviewRequest, refine []float32) []float32 {
+
 	fullLabels := upscaleLabelsNearest(labels, workW, workH, origW, origH)
+	var fullRefine []float32
+	if refine != nil {
+		fullRefine = upscaleFloatNearest(refine, workW, workH, origW, origH)
+	}
 	scale := float64(origW) / float64(workW)
 	scaledKernel := int(float64(req.MorphKernelPx)*scale + 0.5)
 	scaledFeather := req.FeatherPx * scale
 	return BuildSelectionMask(fullLabels, origW, origH,
-		req.PlaneIDs, scaledKernel, req.Invert, scaledFeather)
+		req.PlaneIDs, scaledKernel, req.Invert, scaledFeather, fullRefine)
 }
 
 // ---------------------------------------------------------------------------
@@ -153,14 +190,18 @@ func writePNGFile(img *image.NRGBA, path string) (int64, error) {
 }
 
 // writeJPGFile encodes an opaque RGBA image (already composited on its
-// background colour) to disk at the fixed export quality.
-func writeJPGFile(img *image.RGBA, path string) (int64, error) {
+// background colour) to disk. quality is the JPEG encoder quality 1–100;
+// 0 (or out of range) falls back to the default (92).
+func writeJPGFile(img *image.RGBA, path string, quality int) (int64, error) {
+	if quality < 1 || quality > 100 {
+		quality = defaultJpegQuality
+	}
 	f, err := os.Create(path)
 	if err != nil {
 		return 0, fmt.Errorf("cannot create %s: %w", path, err)
 	}
 	defer f.Close()
-	if err := jpeg.Encode(f, img, &jpeg.Options{Quality: jpegQuality}); err != nil {
+	if err := jpeg.Encode(f, img, &jpeg.Options{Quality: quality}); err != nil {
 		return 0, fmt.Errorf("JPG encode failed: %w", err)
 	}
 	info, err := f.Stat()

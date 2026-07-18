@@ -20,6 +20,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -137,18 +138,29 @@ func buildDIBV5(img *image.NRGBA) []byte {
 	put32(0) // bV5Reserved
 
 	// --- Pixel data: BGRA, premultiplied, top-down ---------------------------
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			c := img.NRGBAAt(x, y)
-			a := uint32(c.A)
-			// Premultiply with rounding: channel × alpha / 255.
-			buf.WriteByte(byte((uint32(c.B)*a + 127) / 255))
-			buf.WriteByte(byte((uint32(c.G)*a + 127) / 255))
-			buf.WriteByte(byte((uint32(c.R)*a + 127) / 255))
-			buf.WriteByte(c.A)
+	// Written into a preallocated slice with direct Pix access: a full-res
+	// copy is ~100 MB of pixel data, and per-byte Buffer writes plus NRGBAAt
+	// calls made this the slowest part of the whole clipboard path.
+	header := buf.Bytes()
+	out := make([]byte, len(header)+w*h*4)
+	copy(out, header)
+	pixels := out[len(header):]
+	parallelFor(h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			src := img.Pix[y*img.Stride : y*img.Stride+w*4]
+			dst := pixels[y*w*4 : (y+1)*w*4]
+			for x := 0; x < w; x++ {
+				o := x * 4
+				a := uint32(src[o+3])
+				// Premultiply with rounding: channel × alpha / 255.
+				dst[o] = byte((uint32(src[o+2])*a + 127) / 255)   // B
+				dst[o+1] = byte((uint32(src[o+1])*a + 127) / 255) // G
+				dst[o+2] = byte((uint32(src[o])*a + 127) / 255)   // R
+				dst[o+3] = byte(a)
+			}
 		}
-	}
-	return buf.Bytes()
+	})
+	return out
 }
 
 // copyPNGToClipboard places the image on the clipboard twice: once as raw PNG
@@ -167,8 +179,22 @@ func copyPNGToClipboard(pngBytes []byte, img *image.NRGBA) error {
 
 	// Open the clipboard (0 = no owning window) and always close it again —
 	// a clipboard left open blocks every other application on the system.
-	if r, _, _ := procOpenClipboard.Call(0); r == 0 {
-		return fmt.Errorf("cannot open the clipboard (another app may be holding it)")
+	//
+	// OpenClipboard fails whenever ANY other process holds the clipboard at
+	// that instant — clipboard managers, Office's clipboard listener and
+	// remote-desktop tools grab it constantly and briefly. The standard cure
+	// (item 5) is a short retry loop with backoff instead of failing on the
+	// first attempt.
+	opened := false
+	for attempt, delay := 0, 20*time.Millisecond; attempt < 6; attempt, delay = attempt+1, delay*2 {
+		if r, _, _ := procOpenClipboard.Call(0); r != 0 {
+			opened = true
+			break
+		}
+		time.Sleep(delay) // 20, 40, 80, 160, 320 ms — ~0.6 s worst case
+	}
+	if !opened {
+		return fmt.Errorf("cannot open the clipboard — another application is holding it; close clipboard managers and try again")
 	}
 	defer procCloseClipboard.Call()
 

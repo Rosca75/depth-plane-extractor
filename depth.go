@@ -11,6 +11,7 @@ package main
 import (
 	"fmt"
 	"image"
+	"log"
 	"math"
 	"os"
 	"path/filepath"
@@ -39,6 +40,31 @@ var (
 
 // modelFileName is the ONNX model the app ships with (models/README.md).
 const modelFileName = "depth_anything_v2_vits.onnx"
+
+// ONNX Runtime version pinning — keep these three in sync:
+//   - onnxRuntimeVersion here,
+//   - ONNXRUNTIME_VERSION in .github/workflows/release.yml,
+//   - the version named in models/README.md.
+//
+// The yalue/onnxruntime_go binding is compiled against ORT_API_VERSION 26
+// (see onnxruntime_c_api.h in the module), so the onnxruntime.dll placed next
+// to the exe must be ONNX Runtime >= 1.26. An older DLL makes the binding's
+// GetApi(26) call return NULL and initialisation fails with the otherwise
+// cryptic "Error setting ORT API base: 2" — the error message below exists so
+// that failure mode is never cryptic again.
+const (
+	onnxRuntimeVersion    = "1.27.1" // the release we pin and ship
+	onnxRuntimeMinVersion = "1.26"   // minimum the binding's API version allows
+)
+
+// onnxRuntimeDownloadURL returns the official Microsoft download URL for the
+// pinned ONNX Runtime Windows x64 build (the zip whose lib/onnxruntime.dll
+// goes next to the exe).
+func onnxRuntimeDownloadURL() string {
+	return fmt.Sprintf(
+		"https://github.com/microsoft/onnxruntime/releases/download/v%s/onnxruntime-win-x64-%s.zip",
+		onnxRuntimeVersion, onnxRuntimeVersion)
+}
 
 // ---------------------------------------------------------------------------
 // DepthEngine — owns the ONNX Runtime session
@@ -94,10 +120,10 @@ func NewDepthEngine(modelPath, dllPath string) (*DepthEngine, error) {
 	if _, err := os.Stat(dllPath); err != nil {
 		return nil, fmt.Errorf(
 			"ONNX Runtime library not found at %q.\n"+
-				"Download ONNX Runtime v1.20.1 from\n"+
-				"https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxruntime-win-x64-1.20.1.zip\n"+
+				"Download ONNX Runtime v%s from\n"+
+				"%s\n"+
 				"and place lib/%s next to the executable (see models/README.md)",
-			dllPath, onnxRuntimeLibraryName())
+			dllPath, onnxRuntimeVersion, onnxRuntimeDownloadURL(), onnxRuntimeLibraryName())
 	}
 	if _, err := os.Stat(modelPath); err != nil {
 		return nil, fmt.Errorf(
@@ -114,9 +140,25 @@ func NewDepthEngine(modelPath, dllPath string) (*DepthEngine, error) {
 	ort.SetSharedLibraryPath(dllPath)
 	if !ort.IsInitialized() {
 		if err := ort.InitializeEnvironment(); err != nil {
-			return nil, fmt.Errorf("failed to initialise ONNX Runtime from %q: %w", dllPath, err)
+			// The most common cause is a TOO OLD onnxruntime.dll: the binding
+			// requests ORT API version 26, which only ONNX Runtime >= 1.26
+			// provides ("Error setting ORT API base" is exactly that case).
+			// Spell out the fix so this failure is never cryptic (item 6).
+			return nil, fmt.Errorf(
+				"failed to initialise ONNX Runtime from %q: %w.\n"+
+					"This app requires ONNX Runtime v%s or newer (the Go binding "+
+					"requests ORT API version 26; older DLLs fail with "+
+					"\"Error setting ORT API base\").\n"+
+					"Download v%s from\n%s\n"+
+					"and replace the %s next to the executable (see models/README.md)",
+				dllPath, err, onnxRuntimeMinVersion, onnxRuntimeVersion,
+				onnxRuntimeDownloadURL(), onnxRuntimeLibraryName())
 		}
 	}
+	// Log the version actually loaded — proof at a glance that the DLL next to
+	// the exe is the one we expect (item 6: assert/report at startup).
+	log.Printf("ONNX Runtime initialised: version %s (pinned %s, minimum %s) from %s",
+		ort.GetVersion(), onnxRuntimeVersion, onnxRuntimeMinVersion, dllPath)
 
 	// Read the input/output tensor names from the model itself instead of
 	// hard-coding them — different exports of the same model use different

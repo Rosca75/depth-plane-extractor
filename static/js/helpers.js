@@ -19,13 +19,3 @@ export function debounce(fn, waitMs = 150) {
 export function formatMs(ms) {
   return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
 }
-
-/**
- * hexToRgb("#4f8cff") → { r: 79, g: 140, b: 255 }, or null if malformed.
- */
-export function hexToRgb(hex) {
-  const m = /^#?([0-9a-f]{6})$/i.exec(hex);
-  if (!m) return null;
-  const n = parseInt(m[1], 16);
-  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
-}

@@ -1,20 +1,37 @@
 // image.js — the open/load flow: pick (or drop) a file, load it, run depth
 // inference, then auto-suggest a plane count and produce the first preview.
 
-import { apiSelectImageFile, apiLoadImage, apiOnFileDrop } from "./api.js";
+import { apiSelectImageFile, apiLoadImage, apiOnFileDrop, apiOnProgress } from "./api.js";
 import { state } from "./state.js";
 import { showToast } from "./components.js";
 import { formatMs } from "./helpers.js";
 import { slicePlanes } from "./planes.js";
 import { suggestPlaneCount, enableControls } from "./settings.js";
 
-/** setBusy(on, text) — toggle the spinner overlay in the preview zone. */
-function setBusy(on, text = "Analyzing depth…") {
+/**
+ * setBusy(on, text) — toggle the busy overlay in the preview zone. Shared by
+ * the load flow here and the export/copy flows in export.js. Resets the
+ * progress bar so a fresh operation never shows the previous one's fill.
+ */
+export function setBusy(on, text = "Analyzing depth…") {
   state.busy = on;
   const overlay = document.getElementById("preview-busy");
   document.getElementById("preview-busy-text").textContent = text;
+  document.getElementById("preview-progress").style.width = "0%";
   overlay.classList.toggle("hidden", !on);
   document.getElementById("btn-open").disabled = on;
+}
+
+/**
+ * Progress events from the backend (LoadImage / ExportPlanes /
+ * CopyPlanesToClipboard) drive the bar and the step label live (item 4).
+ */
+function onProgress(evt) {
+  if (!state.busy || !evt) return;
+  document.getElementById("preview-progress").style.width = `${evt.percent}%`;
+  if (evt.message) {
+    document.getElementById("preview-busy-text").textContent = evt.message;
+  }
 }
 
 /**
@@ -39,33 +56,80 @@ function showEngineError(message) {
 }
 
 /**
- * loadImage(path) — the full load flow (BUILD.md Phase 5.1):
- * LoadImage (stages 1–2, with spinner + inference-time toast), then
- * SuggestPlaneCount, then SlicePlanes with the chosen k → first preview.
+ * askLoadOptions(path) — show the item-0 dialog (keep / reduce dimensions /
+ * reduce quality) and resolve to a LoadRequest, or null if cancelled.
+ */
+function askLoadOptions(path) {
+  return new Promise((resolve) => {
+    const dialog = document.getElementById("load-options-dialog");
+    document.getElementById("load-options-file").textContent = path.split(/[\\/]/).pop();
+
+    const done = (result) => {
+      dialog.close();
+      okBtn.removeEventListener("click", onOk);
+      cancelBtn.removeEventListener("click", onCancel);
+      dialog.removeEventListener("cancel", onDialogCancel);
+      resolve(result);
+    };
+    const onOk = () => {
+      const mode = dialog.querySelector('input[name="load-mode"]:checked')?.value ?? "keep";
+      done({
+        path,
+        resizePct: mode === "resize" ? Number(document.getElementById("load-resize-pct").value) : 0,
+        recompressQuality: mode === "quality" ? Number(document.getElementById("load-quality-pct").value) : 0,
+      });
+    };
+    const onCancel = () => done(null);
+    const onDialogCancel = (e) => { e.preventDefault(); done(null); }; // Esc key
+
+    const okBtn = document.getElementById("load-options-ok");
+    const cancelBtn = document.getElementById("load-options-cancel");
+    okBtn.addEventListener("click", onOk);
+    cancelBtn.addEventListener("click", onCancel);
+    dialog.addEventListener("cancel", onDialogCancel);
+    dialog.showModal();
+  });
+}
+
+/**
+ * finishLoad(info) — the shared tail of every pipeline-restarting flow
+ * (image load, crop, reset crop): store the ImageInfo, auto-suggest a plane
+ * count, slice, and enable the controls. Exported for crop.js.
+ */
+export async function finishLoad(info) {
+  state.image = info;
+  showToast(`Depth map ready in ${formatMs(info.inferenceMs)}`, "success");
+
+  // Auto-detect the plane count, then slice. When the user has pinned a
+  // manual plane count (state.planeCount > 0) the suggestion is only
+  // displayed, not applied — the user always has the final word (§6.5).
+  setBusy(true, "Detecting planes…");
+  const suggested = await suggestPlaneCount();
+  const k = state.planeCount > 0 ? state.planeCount : suggested;
+  await slicePlanes(k);
+
+  enableControls();
+}
+
+/**
+ * loadImage(path) — the full load flow (BUILD.md Phase 5.1): the item-0
+ * options dialog, LoadImage (stages 1–2, with progress bar), then
+ * SuggestPlaneCount and SlicePlanes with the chosen k → first preview.
  */
 export async function loadImage(path) {
   if (!path || state.busy) return;
+  const req = await askLoadOptions(path);
+  if (!req) return; // dialog cancelled
   setBusy(true);
   try {
-    const info = await apiLoadImage(path);
-    state.image = info;
+    const info = await apiLoadImage(req);
 
     // Show the file in the top bar (full path in the hover tooltip).
     const pathEl = document.getElementById("image-path");
     pathEl.textContent = path.split(/[\\/]/).pop();
     pathEl.title = path;
 
-    showToast(`Depth map ready in ${formatMs(info.inferenceMs)}`, "success");
-
-    // Auto-detect the plane count, then slice. When the user has pinned a
-    // manual plane count (state.planeCount > 0) the suggestion is only
-    // displayed, not applied — the user always has the final word (§6.5).
-    setBusy(true, "Detecting planes…");
-    const suggested = await suggestPlaneCount();
-    const k = state.planeCount > 0 ? state.planeCount : suggested;
-    await slicePlanes(k);
-
-    enableControls();
+    await finishLoad(info);
   } catch (err) {
     // A missing engine (DLL/model) produces a multi-line actionable message —
     // render it in the preview zone where there is room to read it.
@@ -95,4 +159,7 @@ export function initImage() {
   apiOnFileDrop((paths) => {
     if (paths && paths.length > 0) loadImage(paths[0]);
   });
+
+  // Backend progress events → the busy overlay's bar (item 4).
+  apiOnProgress(onProgress);
 }

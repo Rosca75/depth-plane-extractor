@@ -23,7 +23,7 @@ import (
 // BuildMask returns a float32 mask (row-major, w×h) that is 1.0 for every
 // pixel whose label is in planeIDs and 0.0 elsewhere. Masks are float from
 // the start so morphology, invert and feather all share one representation.
-func BuildMask(labels []int, w, h int, planeIDs []int) []float32 {
+func BuildMask(labels []uint8, w, h int, planeIDs []int) []float32 {
 	// A small lookup table (planeID → selected?) beats a set for k ≤ 6.
 	maxID := 0
 	for _, id := range planeIDs {
@@ -40,7 +40,7 @@ func BuildMask(labels []int, w, h int, planeIDs []int) []float32 {
 
 	mask := make([]float32, w*h)
 	for i, lbl := range labels {
-		if lbl >= 0 && lbl < len(selected) && selected[lbl] {
+		if int(lbl) < len(selected) && selected[lbl] {
 			mask[i] = 1.0
 		}
 	}
@@ -232,71 +232,228 @@ func gaussianKernel(sigma float64) []float64 {
 	return kernel
 }
 
+// exactGaussianMaxRadius is the largest kernel radius the exact separable
+// convolution is allowed to use. Below it (σ ≲ 5) the exact kernel is cheap
+// AND keeps the default feather (σ = 4) pixel-identical to the validated
+// notebook. Above it we switch to the 3-pass box-blur approximation, which is
+// O(1) per pixel regardless of σ (see boxSizesForGaussian) — without it a
+// σ = 50 feather on the 2048 px working copy costs ~2.5 billion kernel taps
+// and a full-resolution export feather (σ scaled ×3) becomes minutes of CPU.
+const exactGaussianMaxRadius = 16
+
 // FeatherMask blurs a mask with a Gaussian of σ = featherPx (default 4,
 // range 0–50). A 2-D Gaussian is separable, so we run two 1-D passes
-// (horizontal then vertical) — O(w·h·σ) instead of O(w·h·σ²). σ ≤ 0 returns
-// the input untouched.
+// (horizontal then vertical). For large σ the exact convolution is replaced
+// by three successive box blurs (the standard approximation used by the W3C
+// SVG filter spec and Kovesi's "Fast Almost-Gaussian Filtering", accurate to
+// a few percent) so the cost stays independent of σ. σ ≤ 0 returns the input
+// untouched.
 func FeatherMask(mask []float32, w, h int, featherPx float64) []float32 {
 	if featherPx <= 0 {
 		return mask
+	}
+	if int(math.Ceil(3*featherPx)) > exactGaussianMaxRadius {
+		return boxBlurGaussian(mask, w, h, featherPx)
 	}
 	kernel := gaussianKernel(featherPx)
 	radius := len(kernel) / 2
 
 	// Horizontal pass. Samples beyond the edge are clamped to the border
 	// pixel ("replicate"), so masks touching the frame stay solid there.
+	// Rows are independent, so they are split across CPU cores.
 	tmp := make([]float32, len(mask))
-	for y := 0; y < h; y++ {
-		row := mask[y*w : (y+1)*w]
-		for x := 0; x < w; x++ {
-			var acc float64
-			for k := -radius; k <= radius; k++ {
-				sx := x + k
-				if sx < 0 {
-					sx = 0
+	parallelFor(h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			row := mask[y*w : (y+1)*w]
+			for x := 0; x < w; x++ {
+				var acc float64
+				for k := -radius; k <= radius; k++ {
+					sx := x + k
+					if sx < 0 {
+						sx = 0
+					}
+					if sx >= w {
+						sx = w - 1
+					}
+					acc += kernel[k+radius] * float64(row[sx])
 				}
-				if sx >= w {
-					sx = w - 1
-				}
-				acc += kernel[k+radius] * float64(row[sx])
+				tmp[y*w+x] = float32(acc)
 			}
-			tmp[y*w+x] = float32(acc)
 		}
-	}
+	})
 
-	// Vertical pass.
+	// Vertical pass — columns are independent, split across cores too.
 	out := make([]float32, len(mask))
-	for x := 0; x < w; x++ {
-		for y := 0; y < h; y++ {
-			var acc float64
-			for k := -radius; k <= radius; k++ {
-				sy := y + k
-				if sy < 0 {
-					sy = 0
+	parallelFor(w, func(x0, x1 int) {
+		for x := x0; x < x1; x++ {
+			for y := 0; y < h; y++ {
+				var acc float64
+				for k := -radius; k <= radius; k++ {
+					sy := y + k
+					if sy < 0 {
+						sy = 0
+					}
+					if sy >= h {
+						sy = h - 1
+					}
+					acc += kernel[k+radius] * float64(tmp[sy*w+x])
 				}
-				if sy >= h {
-					sy = h - 1
-				}
-				acc += kernel[k+radius] * float64(tmp[sy*w+x])
+				out[y*w+x] = float32(acc)
 			}
-			out[y*w+x] = float32(acc)
 		}
-	}
+	})
 	return out
 }
 
+// boxSizesForGaussian returns the widths (always odd) of n successive box
+// blurs that together approximate a Gaussian of the given sigma. This is
+// Kovesi's "Fast Almost-Gaussian Filtering" construction (also how the W3C
+// SVG spec defines feGaussianBlur for large σ): the ideal box width is
+// w = sqrt(12σ²/n + 1); using m passes of the lower odd width wl and n−m of
+// wl+2 matches the target variance almost exactly.
+func boxSizesForGaussian(sigma float64, n int) []int {
+	wIdeal := math.Sqrt(12*sigma*sigma/float64(n) + 1)
+	wl := int(math.Floor(wIdeal))
+	if wl%2 == 0 {
+		wl--
+	}
+	if wl < 1 {
+		wl = 1
+	}
+	wu := wl + 2
+	// Solve for how many passes use the smaller width so the summed variance
+	// of the n boxes matches σ² as closely as possible.
+	mIdeal := (12*sigma*sigma - float64(n*wl*wl) - float64(4*n*wl) - float64(3*n)) /
+		(-4*float64(wl) - 4)
+	m := int(math.Round(mIdeal))
+	if m < 0 {
+		m = 0
+	}
+	if m > n {
+		m = n
+	}
+	sizes := make([]int, n)
+	for i := range sizes {
+		if i < m {
+			sizes[i] = wl
+		} else {
+			sizes[i] = wu
+		}
+	}
+	return sizes
+}
+
+// boxBlurRows applies a running-sum box blur of the given radius along every
+// row of src into dst. The running sum makes the cost per pixel constant no
+// matter how large the radius is. Borders replicate the edge pixel, matching
+// the exact-Gaussian path.
+func boxBlurRows(src, dst []float32, w, h, radius int) {
+	norm := 1.0 / float64(2*radius+1)
+	parallelFor(h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			row := src[y*w : (y+1)*w]
+			out := dst[y*w : (y+1)*w]
+			// Prime the window sum for x = 0: radius+1 copies of the left
+			// edge pixel (replicate) plus the first radius real pixels.
+			sum := float64(row[0]) * float64(radius+1)
+			for i := 1; i <= radius; i++ {
+				xi := i
+				if xi >= w {
+					xi = w - 1
+				}
+				sum += float64(row[xi])
+			}
+			for x := 0; x < w; x++ {
+				out[x] = float32(sum * norm)
+				// Slide the window: add the pixel entering on the right,
+				// drop the one leaving on the left (both edge-clamped).
+				add := x + radius + 1
+				if add >= w {
+					add = w - 1
+				}
+				sub := x - radius
+				if sub < 0 {
+					sub = 0
+				}
+				sum += float64(row[add]) - float64(row[sub])
+			}
+		}
+	})
+}
+
+// transposePlane copies a w×h row-major plane into an h×w one. Blurring rows
+// of the transposed plane blurs COLUMNS of the original — and two transposes
+// with row blurs are much more cache-friendly than striding down columns.
+func transposePlane(src, dst []float32, w, h int) {
+	// Blocked transpose: process 32×32 tiles so both src reads and dst writes
+	// stay within cache lines.
+	const tile = 32
+	parallelFor((h+tile-1)/tile, func(t0, t1 int) {
+		for t := t0; t < t1; t++ {
+			y0 := t * tile
+			y1 := y0 + tile
+			if y1 > h {
+				y1 = h
+			}
+			for x0 := 0; x0 < w; x0 += tile {
+				x1 := x0 + tile
+				if x1 > w {
+					x1 = w
+				}
+				for y := y0; y < y1; y++ {
+					for x := x0; x < x1; x++ {
+						dst[x*h+y] = src[y*w+x]
+					}
+				}
+			}
+		}
+	})
+}
+
+// boxBlurGaussian approximates a Gaussian blur of the mask with three
+// successive box blurs per axis (see boxSizesForGaussian). Total cost is
+// O(w·h) regardless of σ.
+func boxBlurGaussian(mask []float32, w, h int, sigma float64) []float32 {
+	sizes := boxSizesForGaussian(sigma, 3)
+
+	// Horizontal passes.
+	cur := make([]float32, len(mask))
+	copy(cur, mask)
+	tmp := make([]float32, len(mask))
+	for _, size := range sizes {
+		boxBlurRows(cur, tmp, w, h, size/2)
+		cur, tmp = tmp, cur
+	}
+	// Vertical passes via transpose → row blurs → transpose back.
+	transposePlane(cur, tmp, w, h)
+	cur, tmp = tmp, cur
+	for _, size := range sizes {
+		boxBlurRows(cur, tmp, h, w, size/2)
+		cur, tmp = tmp, cur
+	}
+	transposePlane(cur, tmp, h, w)
+	return tmp
+}
+
 // BuildSelectionMask runs the full stage-4 chain for a set of planes:
-// binary mask → open/close morphology → optional invert → feather.
-// This is the single entry point app.go and export.go use, so preview and
-// export are guaranteed to apply the exact same operations in the same order.
-func BuildSelectionMask(labels []int, w, h int, planeIDs []int,
-	morphKernelPx int, invert bool, featherPx float64) []float32 {
+// binary mask → open/close morphology → optional invert → manual refinements
+// → feather. refine is the ±1 include/exclude layer from the refine toolbox
+// (nil = none); it applies BEFORE feathering so corrected edges are feathered
+// like everything else. This is the single entry point app.go and export.go
+// use, so preview and export are guaranteed to apply the exact same
+// operations in the same order.
+func BuildSelectionMask(labels []uint8, w, h int, planeIDs []int,
+	morphKernelPx int, invert bool, featherPx float64, refine []float32) []float32 {
 
 	mask := BuildMask(labels, w, h, planeIDs)
-	mask = MorphOpenClose(mask, w, h, morphKernelPx)
+	// Morphology on an all-zero mask is pointless EDT work — skip it.
+	if len(planeIDs) > 0 {
+		mask = MorphOpenClose(mask, w, h, morphKernelPx)
+	}
 	if invert {
 		InvertMask(mask)
 	}
+	ApplyRefineLayer(mask, refine)
 	return FeatherMask(mask, w, h, featherPx)
 }
 
@@ -311,23 +468,30 @@ func BuildSelectionMask(labels []int, w, h int, planeIDs []int,
 func ApplyAlpha(img *image.RGBA, mask []float32) *image.NRGBA {
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
 	out := image.NewNRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			c := img.RGBAAt(x, y)
-			m := mask[y*w+x]
-			// Clamp: feathering can overshoot [0,1] by a rounding hair.
-			if m < 0 {
-				m = 0
+	// Direct Pix access instead of RGBAAt/SetNRGBA: this runs on the FULL
+	// resolution image at export time (24 MP = 96 MB touched twice), where
+	// per-pixel method calls and bounds checks add up to whole seconds.
+	parallelFor(h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			src := img.Pix[y*img.Stride : y*img.Stride+w*4]
+			dst := out.Pix[y*out.Stride : y*out.Stride+w*4]
+			for x := 0; x < w; x++ {
+				m := mask[y*w+x]
+				// Clamp: feathering can overshoot [0,1] by a rounding hair.
+				if m < 0 {
+					m = 0
+				}
+				if m > 1 {
+					m = 1
+				}
+				o := x * 4
+				dst[o] = src[o]
+				dst[o+1] = src[o+1]
+				dst[o+2] = src[o+2]
+				dst[o+3] = uint8(m*255 + 0.5)
 			}
-			if m > 1 {
-				m = 1
-			}
-			out.SetNRGBA(x, y, color.NRGBA{
-				R: c.R, G: c.G, B: c.B,
-				A: uint8(m*255 + 0.5),
-			})
 		}
-	}
+	})
 	return out
 }
 
@@ -336,25 +500,30 @@ func ApplyAlpha(img *image.RGBA, mask []float32) *image.NRGBA {
 func CompositeOnColor(img *image.RGBA, mask []float32, bg color.NRGBA) *image.RGBA {
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
 	out := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			c := img.RGBAAt(x, y)
-			m := float64(mask[y*w+x])
-			if m < 0 {
-				m = 0
+	bgR, bgG, bgB := float64(bg.R), float64(bg.G), float64(bg.B)
+	// Direct Pix access + per-core rows: this also runs at full resolution
+	// for JPG exports (see ApplyAlpha for the reasoning).
+	parallelFor(h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			src := img.Pix[y*img.Stride : y*img.Stride+w*4]
+			dst := out.Pix[y*out.Stride : y*out.Stride+w*4]
+			for x := 0; x < w; x++ {
+				m := float64(mask[y*w+x])
+				if m < 0 {
+					m = 0
+				}
+				if m > 1 {
+					m = 1
+				}
+				o := x * 4
+				// Standard "over" blend: result = fg·m + bg·(1−m), per channel.
+				dst[o] = uint8(float64(src[o])*m + bgR*(1-m) + 0.5)
+				dst[o+1] = uint8(float64(src[o+1])*m + bgG*(1-m) + 0.5)
+				dst[o+2] = uint8(float64(src[o+2])*m + bgB*(1-m) + 0.5)
+				dst[o+3] = 255
 			}
-			if m > 1 {
-				m = 1
-			}
-			// Standard "over" blend: result = fg·m + bg·(1−m), per channel.
-			out.SetRGBA(x, y, color.RGBA{
-				R: uint8(float64(c.R)*m + float64(bg.R)*(1-m) + 0.5),
-				G: uint8(float64(c.G)*m + float64(bg.G)*(1-m) + 0.5),
-				B: uint8(float64(c.B)*m + float64(bg.B)*(1-m) + 0.5),
-				A: 255,
-			})
 		}
-	}
+	})
 	return out
 }
 
@@ -366,31 +535,34 @@ const checkerSize = 12
 // checkerboard, used ONLY for the interactive preview (never for export).
 func CompositeOnCheckerboard(img *image.RGBA, mask []float32) *image.RGBA {
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
-	light := color.RGBA{R: 232, G: 232, B: 232, A: 255}
-	dark := color.RGBA{R: 200, G: 200, B: 200, A: 255}
 	out := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			c := img.RGBAAt(x, y)
-			m := float64(mask[y*w+x])
-			if m < 0 {
-				m = 0
+	// The preview runs this on every settings change — direct Pix access and
+	// per-core rows keep it well inside the 150 ms budget (CLAUDE.md §8.8).
+	parallelFor(h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			src := img.Pix[y*img.Stride : y*img.Stride+w*4]
+			dst := out.Pix[y*out.Stride : y*out.Stride+w*4]
+			for x := 0; x < w; x++ {
+				m := float64(mask[y*w+x])
+				if m < 0 {
+					m = 0
+				}
+				if m > 1 {
+					m = 1
+				}
+				// Which checker square are we in? Alternate light (232) and
+				// dark (200) grey — the familiar "transparent" pattern.
+				bg := 232.0
+				if (x/checkerSize+y/checkerSize)%2 == 1 {
+					bg = 200.0
+				}
+				o := x * 4
+				dst[o] = uint8(float64(src[o])*m + bg*(1-m) + 0.5)
+				dst[o+1] = uint8(float64(src[o+1])*m + bg*(1-m) + 0.5)
+				dst[o+2] = uint8(float64(src[o+2])*m + bg*(1-m) + 0.5)
+				dst[o+3] = 255
 			}
-			if m > 1 {
-				m = 1
-			}
-			// Which checker square are we in? Alternate light/dark.
-			bg := light
-			if (x/checkerSize+y/checkerSize)%2 == 1 {
-				bg = dark
-			}
-			out.SetRGBA(x, y, color.RGBA{
-				R: uint8(float64(c.R)*m + float64(bg.R)*(1-m) + 0.5),
-				G: uint8(float64(c.G)*m + float64(bg.G)*(1-m) + 0.5),
-				B: uint8(float64(c.B)*m + float64(bg.B)*(1-m) + 0.5),
-				A: 255,
-			})
 		}
-	}
+	})
 	return out
 }

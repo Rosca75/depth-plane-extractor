@@ -19,6 +19,12 @@
       </button>
       <span id="image-path" class="image-path" title="">No image loaded</span>
       <div class="top-bar-right">
+        <!-- Crop mode controls (item 1): Crop enters the mode; Apply/Cancel/
+             Reset appear only while it is active. -->
+        <button id="btn-crop" class="btn" disabled>Crop</button>
+        <button id="btn-crop-apply" class="btn btn-primary hidden">Apply crop</button>
+        <button id="btn-crop-reset" class="btn hidden">Reset crop</button>
+        <button id="btn-crop-cancel" class="btn hidden">Cancel</button>
         <button id="btn-auto-k" class="btn" disabled>
           Auto-detect planes
         </button>
@@ -33,11 +39,34 @@
         <p>Open an image to begin</p>
         <p class="drop-hint-sub">JPG or PNG · depth planes are computed locally, nothing leaves your machine</p>
       </div>
-      <img id="preview-image" class="preview-image hidden" alt="Plane preview" />
-      <!-- Busy overlay: shown while depth inference runs (LoadImage) -->
+      <!-- preview-frame wraps the <img> exactly (display:inline-block), so
+           overlays with inset:0 align with the image pixels — the basis for
+           the crop rectangle (item 1) and refine/zoom interactions (item 3). -->
+      <div id="preview-frame" class="preview-frame hidden">
+        <img id="preview-image" class="preview-image" alt="Plane preview" />
+        <!-- Crop overlay: the rect carries a huge box-shadow that darkens
+             everything outside it; 8 handles resize, the rect body moves. -->
+        <div id="crop-overlay" class="crop-overlay hidden">
+          <div id="crop-rect" class="crop-rect">
+            <div class="crop-handle" data-handle="nw"></div>
+            <div class="crop-handle" data-handle="n"></div>
+            <div class="crop-handle" data-handle="ne"></div>
+            <div class="crop-handle" data-handle="e"></div>
+            <div class="crop-handle" data-handle="se"></div>
+            <div class="crop-handle" data-handle="s"></div>
+            <div class="crop-handle" data-handle="sw"></div>
+            <div class="crop-handle" data-handle="w"></div>
+          </div>
+        </div>
+        <!-- Rubber band shown while dragging a refine rectangle (item 3) -->
+        <div id="refine-band" class="refine-band hidden"></div>
+      </div>
+      <!-- Busy overlay: shown while depth inference / export / copy runs.
+           The bar tracks backend "progress" events (item 4). -->
       <div id="preview-busy" class="preview-busy hidden">
         <div class="spinner"></div>
         <p id="preview-busy-text">Analyzing depth…</p>
+        <div class="progress-track"><div id="preview-progress" class="progress-fill"></div></div>
       </div>
       <!-- Unobtrusive stage timing, e.g. "preview 42 ms" (BUILD.md Phase 5.4) -->
       <span id="preview-timing" class="preview-timing hidden"></span>
@@ -76,6 +105,40 @@
       </section>
 
       <section class="panel-section">
+        <h2>Refine selection</h2>
+        <!-- Tool buttons: click to arm, click again to disarm (back to
+             pan/zoom). ＋ adds pixels to the selection, − removes them. -->
+        <div class="tool-row">
+          <button id="tool-wand-include" class="btn tool-btn" disabled
+                  title="Click a spot to ADD similar-coloured pixels to the selection">＋ Wand</button>
+          <button id="tool-wand-exclude" class="btn tool-btn" disabled
+                  title="Click a spot to REMOVE similar-coloured pixels from the selection">− Wand</button>
+          <button id="tool-rect-include" class="btn tool-btn" disabled
+                  title="Drag a rectangle to ADD its pixels to the selection">＋ Box</button>
+          <button id="tool-rect-exclude" class="btn tool-btn" disabled
+                  title="Drag a rectangle to REMOVE its pixels from the selection">− Box</button>
+        </div>
+        <label class="field">
+          <span class="field-label">Sensitivity <span id="refine-tolerance-value" class="field-value">25</span></span>
+          <input id="refine-tolerance" type="range" min="0" max="100" step="1" value="25" disabled />
+        </label>
+        <label class="field">
+          <span class="field-label">Zone radius <span id="refine-radius-value" class="field-value">whole image</span></span>
+          <input id="refine-radius" type="range" min="0" max="500" step="10" value="0" disabled />
+        </label>
+        <label class="field field-inline">
+          <input id="refine-contiguous" type="checkbox" checked disabled />
+          <span>Contiguous (uncheck to match the colour anywhere)</span>
+        </label>
+        <div class="button-row">
+          <button id="btn-refine-undo" class="btn" disabled title="Ctrl+Z">Undo</button>
+          <button id="btn-refine-redo" class="btn" disabled title="Ctrl+Y">Redo</button>
+          <button id="btn-refine-clear" class="btn" disabled>Clear</button>
+        </div>
+        <p class="panel-hint">Scroll to zoom, drag to pan (no tool armed), double-click to reset the view.</p>
+      </section>
+
+      <section class="panel-section">
         <h2>Export</h2>
         <label class="field">
           <span class="field-label">Format</span>
@@ -83,6 +146,14 @@
             <option value="png">PNG (transparent)</option>
             <option value="jpg">JPG (on background)</option>
           </select>
+        </label>
+        <label class="field">
+          <span class="field-label">Output size <span id="export-scale-value" class="field-value">100%</span></span>
+          <input id="export-scale" type="range" min="10" max="100" step="5" value="100" disabled />
+        </label>
+        <label class="field">
+          <span class="field-label">JPG quality <span id="jpg-quality-value" class="field-value">92</span></span>
+          <input id="jpg-quality" type="range" min="1" max="100" step="1" value="92" disabled />
         </label>
         <label class="field">
           <span class="field-label">JPG background</span>
@@ -99,6 +170,45 @@
     </aside>
 
   </div>
+
+  <!-- Load options dialog (item 0): shown after picking a file, before the
+       backend loads it — keep as-is, reduce dimensions, or reduce quality. -->
+  <dialog id="load-options-dialog" class="app-dialog">
+    <h3>Open image</h3>
+    <p id="load-options-file" class="dialog-sub"></p>
+
+    <label class="radio-row">
+      <input type="radio" name="load-mode" value="keep" checked />
+      <span>Keep original dimensions and quality</span>
+    </label>
+
+    <label class="radio-row">
+      <input type="radio" name="load-mode" value="resize" />
+      <span>Reduce dimensions <em class="radio-hint">fastest — speeds up everything</em></span>
+    </label>
+    <div class="radio-detail">
+      <label class="field">
+        <span class="field-label">Scale <span id="load-resize-value" class="field-value">50%</span></span>
+        <input id="load-resize-pct" type="range" min="10" max="90" step="5" value="50" />
+      </label>
+    </div>
+
+    <label class="radio-row">
+      <input type="radio" name="load-mode" value="quality" />
+      <span>Reduce quality <em class="radio-hint">same size, smaller exports</em></span>
+    </label>
+    <div class="radio-detail">
+      <label class="field">
+        <span class="field-label">JPEG quality <span id="load-quality-value" class="field-value">60</span></span>
+        <input id="load-quality-pct" type="range" min="10" max="90" step="5" value="60" />
+      </label>
+    </div>
+
+    <div class="button-row dialog-buttons">
+      <button id="load-options-cancel" class="btn" type="button">Cancel</button>
+      <button id="load-options-ok" class="btn btn-primary" type="button">Open</button>
+    </div>
+  </dialog>
 
   <!-- Toast container: transient notifications appended here by components.js -->
   <div id="toast-container" class="toast-container"></div>
