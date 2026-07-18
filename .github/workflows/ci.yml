@@ -15,6 +15,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    # onnxruntime_go wraps ONNX Runtime's C API (import "C"), so every
+    # go build / vet / test needs cgo and a working C compiler — see
+    # CLAUDE.md §3, the one sanctioned CGo exception in this project.
+    env:
+      CGO_ENABLED: "1"
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -23,6 +28,30 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: "1.25"
+
+      # Windows runners bundle a MinGW, but its PATH/DLL setup has a history
+      # of flakiness — install a pinned MinGW-w64 instead (same as release.yml).
+      - name: Install MinGW-w64 (pinned, Windows only)
+        if: matrix.os == 'windows-latest'
+        run: choco install mingw --version=13.2.0 -y --no-progress
+
+      # The choco mingw package installs under C:\ProgramData\mingw64; put its
+      # bin dir first on PATH so *this* gcc wins over the runner's bundled one.
+      - name: Put pinned MinGW on PATH (Windows only)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: Add-Content $env:GITHUB_PATH "C:\ProgramData\mingw64\mingw64\bin"
+
+      # Fail fast with a clear message if the leg has no C compiler:
+      # Linux ships gcc, macOS ships clang (cc), Windows uses the MinGW above.
+      - name: Verify C compiler
+        shell: bash
+        run: |
+          if [ "${{ matrix.os }}" = "macos-latest" ]; then
+            cc --version
+          else
+            gcc --version
+          fi
 
       - name: Download dependencies
         run: go mod download
