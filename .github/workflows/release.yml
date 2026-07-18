@@ -37,7 +37,26 @@ jobs:
       - name: Install Wails CLI
         run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
 
+      # onnxruntime_go needs cgo, so the build needs a C compiler. The runner's
+      # bundled MinGW has a documented history of PATH/DLL flakiness — install
+      # a pinned MinGW-w64 instead (see CLAUDE.md §3).
+      - name: Install MinGW-w64 (pinned)
+        run: choco install mingw --version=13.2.0 -y --no-progress
+
+      # The choco mingw package installs under C:\ProgramData\mingw64; put its
+      # bin dir first on PATH so this pinned gcc wins over the bundled one.
+      - name: Put pinned MinGW on PATH
+        shell: pwsh
+        run: Add-Content $env:GITHUB_PATH "C:\ProgramData\mingw64\mingw64\bin"
+
+      - name: Verify gcc
+        run: gcc --version
+
       - name: Build Windows binary
+        env:
+          # Required by onnxruntime_go's C wrapper — CLAUDE.md §3's sanctioned
+          # CGo exception. The dll itself is still loaded at runtime, not linked.
+          CGO_ENABLED: "1"
         run: wails build -platform windows/amd64
 
       - name: Assemble release zip
