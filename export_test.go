@@ -62,9 +62,9 @@ func TestCheckOverwrite(t *testing.T) {
 // TestUpscaleLabelsNearest: a 2×2 label map upscaled 2× must produce clean
 // 2×2 blocks of each label — nearest-neighbour never blends categories.
 func TestUpscaleLabelsNearest(t *testing.T) {
-	labels := []int{0, 1, 2, 3} // 2×2
+	labels := []uint8{0, 1, 2, 3} // 2×2
 	out := upscaleLabelsNearest(labels, 2, 2, 4, 4)
-	want := []int{
+	want := []uint8{
 		0, 0, 1, 1,
 		0, 0, 1, 1,
 		2, 2, 3, 3,
@@ -83,7 +83,7 @@ func TestUpscaleLabelsNearest(t *testing.T) {
 func TestFullResMaskScaling(t *testing.T) {
 	// Working size 8×4: left half plane 0, right half plane 1.
 	const ww, wh = 8, 4
-	labels := make([]int, ww*wh)
+	labels := make([]uint8, ww*wh)
 	for y := 0; y < wh; y++ {
 		for x := ww / 2; x < ww; x++ {
 			labels[y*ww+x] = 1

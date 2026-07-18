@@ -5,6 +5,7 @@ package main
 import (
 	"image"
 	"image/color"
+	"math"
 	"testing"
 )
 
@@ -19,7 +20,7 @@ func maskFrom(layout []int) []float32 {
 
 // TestBuildMask: only pixels whose label is in planeIDs are set.
 func TestBuildMask(t *testing.T) {
-	labels := []int{0, 1, 2, 1, 0, 2}
+	labels := []uint8{0, 1, 2, 1, 0, 2}
 	m := BuildMask(labels, 3, 2, []int{1, 2})
 	want := []float32{0, 1, 1, 1, 0, 1}
 	for i := range want {
@@ -98,6 +99,75 @@ func TestFeatherMonotonicEdge(t *testing.T) {
 	}
 }
 
+// TestFeatherLargeSigmaMonotonic: the large-σ path (3-pass box blur
+// approximation) must have the same defining property as the exact Gaussian:
+// a monotonic, genuinely soft ramp across a half-plane edge.
+func TestFeatherLargeSigmaMonotonic(t *testing.T) {
+	const w, h = 256, 16
+	m := make([]float32, w*h)
+	for y := 0; y < h; y++ {
+		for x := w / 2; x < w; x++ {
+			m[y*w+x] = 1.0
+		}
+	}
+	out := FeatherMask(m, w, h, 20) // radius 60 > exactGaussianMaxRadius → box path
+	row := out[8*w : 9*w]
+	for x := 1; x < w; x++ {
+		if row[x] < row[x-1]-1e-5 {
+			t.Fatalf("box-blur feather not monotonic at x=%d: %f < %f", x, row[x], row[x-1])
+		}
+	}
+	if mid := row[w/2]; mid <= 0.3 || mid >= 0.7 {
+		t.Errorf("edge midpoint = %f, expected ≈0.5", mid)
+	}
+}
+
+// TestBoxBlurMatchesGaussian: at a σ near the switchover the box-blur
+// approximation must track the exact Gaussian closely (Kovesi's construction
+// promises a few percent) — this pins the two implementations together.
+func TestBoxBlurMatchesGaussian(t *testing.T) {
+	const w, h = 128, 32
+	m := make([]float32, w*h)
+	for y := 0; y < h; y++ {
+		for x := w / 2; x < w; x++ {
+			m[y*w+x] = 1.0
+		}
+	}
+	const sigma = 5.0 // radius 15 ≤ exactGaussianMaxRadius, so both paths are valid here
+	exact := FeatherMask(m, w, h, sigma)
+	approx := boxBlurGaussian(m, w, h, sigma)
+	for i := range exact {
+		diff := float64(exact[i] - approx[i])
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff > 0.05 {
+			t.Fatalf("box approximation off by %f at index %d (exact %f, approx %f)",
+				diff, i, exact[i], approx[i])
+		}
+	}
+}
+
+// TestBoxSizesForGaussianVariance: the summed variance of the chosen box
+// widths must approximate σ² (variance of a box of width w is (w²−1)/12).
+func TestBoxSizesForGaussianVariance(t *testing.T) {
+	for _, sigma := range []float64{3, 10, 25, 50, 150} {
+		sizes := boxSizesForGaussian(sigma, 3)
+		var variance float64
+		for _, s := range sizes {
+			if s%2 == 0 || s < 1 {
+				t.Fatalf("σ=%f: box size %d not odd/positive", sigma, s)
+			}
+			variance += float64(s*s-1) / 12.0
+		}
+		got := math.Sqrt(variance)
+		if rel := math.Abs(got-sigma) / sigma; rel > 0.1 {
+			t.Errorf("σ=%f: box construction yields effective σ=%f (%.1f%% off)",
+				sigma, got, rel*100)
+		}
+	}
+}
+
 // TestFeatherZeroSigmaIsNoop: σ = 0 must return the input untouched.
 func TestFeatherZeroSigmaIsNoop(t *testing.T) {
 	m := maskFrom([]int{1, 0, 0, 1})
@@ -159,7 +229,7 @@ func TestCompositeOnColor(t *testing.T) {
 // end up masked OUT and everything else is kept.
 func TestBuildSelectionMaskInvert(t *testing.T) {
 	// 4×1 image: labels [0 0 1 1]. No morphology, no feather.
-	labels := []int{0, 0, 1, 1}
+	labels := []uint8{0, 0, 1, 1}
 	m := BuildSelectionMask(labels, 4, 1, []int{0}, 0, true, 0)
 	want := []float32{0, 0, 1, 1}
 	for i := range want {

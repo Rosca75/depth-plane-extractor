@@ -35,29 +35,33 @@ const jpegQuality = 92
 // upscaleLabelsNearest resizes a label map with nearest-neighbour sampling.
 // Labels are plane IDs (categories) — nearest-neighbour is the only resize
 // that cannot produce a label that never existed.
-func upscaleLabelsNearest(labels []int, sw, sh, dw, dh int) []int {
-	out := make([]int, dw*dh)
-	for y := 0; y < dh; y++ {
-		// Map the destination row centre back into source coordinates.
-		sy := y * sh / dh
-		if sy >= sh {
-			sy = sh - 1
-		}
-		for x := 0; x < dw; x++ {
-			sx := x * sw / dw
-			if sx >= sw {
-				sx = sw - 1
+func upscaleLabelsNearest(labels []uint8, sw, sh, dw, dh int) []uint8 {
+	out := make([]uint8, dw*dh)
+	parallelFor(dh, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			// Map the destination row centre back into source coordinates.
+			sy := y * sh / dh
+			if sy >= sh {
+				sy = sh - 1
 			}
-			out[y*dw+x] = labels[sy*sw+sx]
+			srcRow := labels[sy*sw : (sy+1)*sw]
+			dstRow := out[y*dw : (y+1)*dw]
+			for x := 0; x < dw; x++ {
+				sx := x * sw / dw
+				if sx >= sw {
+					sx = sw - 1
+				}
+				dstRow[x] = srcRow[sx]
+			}
 		}
-	}
+	})
 	return out
 }
 
 // buildFullResMask rebuilds the stage-4 selection mask at original resolution:
 // upscaled labels + morphology/feather parameters scaled proportionally
 // (σ_export = σ_preview × originalWidth / workingWidth, same for the kernel).
-func buildFullResMask(labels []int, workW, workH, origW, origH int, req PreviewRequest) []float32 {
+func buildFullResMask(labels []uint8, workW, workH, origW, origH int, req PreviewRequest) []float32 {
 	fullLabels := upscaleLabelsNearest(labels, workW, workH, origW, origH)
 	scale := float64(origW) / float64(workW)
 	scaledKernel := int(float64(req.MorphKernelPx)*scale + 0.5)

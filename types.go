@@ -119,7 +119,7 @@ type pipelineCache struct {
 	// --- Stage 3: k-means slicing ---
 	planeCount int       // the k the label map below was computed with
 	seed       int64     // RNG seed used for the subsample
-	labels     []int     // per-pixel plane index at working size, row-major
+	labels     []uint8   // per-pixel plane index at working size, row-major (k ≤ 12 fits a byte, and a byte per pixel keeps the full-resolution upscale at export time cheap)
 	centroids  []float64 // cluster centroids, descending (plane 0 = nearest)
 
 	// --- Stage 4: combined selection mask ---

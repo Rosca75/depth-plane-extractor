@@ -155,7 +155,7 @@ func kMeansOnSample(sample []float64, k int, rng *rand.Rand) []float64 {
 // a full pass labelling every pixel. Returns the per-pixel label map (plane
 // indices) and the centroids ordered DESCENDING (plane 0 = nearest, because
 // higher depth value = closer to camera).
-func kMeans1D(depth []float32, k int, seed int64) ([]int, []float64, error) {
+func kMeans1D(depth []float32, k int, seed int64) ([]uint8, []float64, error) {
 	if len(depth) == 0 {
 		return nil, nil, fmt.Errorf("no depth map available — load an image first")
 	}
@@ -173,16 +173,20 @@ func kMeans1D(depth []float32, k int, seed int64) ([]int, []float64, error) {
 
 	// Full pass: label every working-copy pixel with its nearest centroid.
 	// Because the centroids are sorted, labels come out already plane-ordered.
-	labels := make([]int, len(depth))
-	for i, v := range depth {
-		labels[i] = nearestCentroid(float64(v), centroids)
-	}
+	// Stored as uint8 (k ≤ 12): a quarter the memory of int, which matters
+	// when the label map is upscaled to full resolution at export time.
+	labels := make([]uint8, len(depth))
+	parallelFor(len(depth), func(i0, i1 int) {
+		for i := i0; i < i1; i++ {
+			labels[i] = uint8(nearestCentroid(float64(depth[i]), centroids))
+		}
+	})
 	return labels, centroids, nil
 }
 
 // planeStats computes the per-plane metadata the UI shows on the chips:
 // mean depth (from the actual pixels, not the centroid) and pixel share.
-func planeStats(depth []float32, labels []int, k int) []PlaneInfo {
+func planeStats(depth []float32, labels []uint8, k int) []PlaneInfo {
 	sums := make([]float64, k)
 	counts := make([]int, k)
 	for i, lbl := range labels {

@@ -218,30 +218,34 @@ func applyOrientation(img *image.RGBA, orientation int) *image.RGBA {
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
 
-	// For every source pixel compute where it lands in the upright image.
-	// This is a plain per-pixel copy — a few ms even on a 24 MP image, and
-	// it only runs once per load, so clarity beats micro-optimisation here.
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			var dx, dy int
-			switch orientation {
-			case 2: // mirrored horizontally
-				dx, dy = w-1-x, y
-			case 3: // rotated 180°
-				dx, dy = w-1-x, h-1-y
-			case 4: // mirrored vertically
-				dx, dy = x, h-1-y
-			case 5: // transposed
-				dx, dy = y, x
-			case 6: // stored rotated 90° CCW → rotate 90° CW to fix
-				dx, dy = h-1-y, x
-			case 7: // transversed
-				dx, dy = h-1-y, w-1-x
-			case 8: // stored rotated 90° CW → rotate 90° CCW to fix
-				dx, dy = y, w-1-x
+	// For every source pixel compute where it lands in the upright image,
+	// copying the 4 RGBA bytes directly between the Pix buffers. Source rows
+	// are independent, so they are split across CPU cores — on a 24 MP phone
+	// photo the RGBAAt/SetRGBA version of this loop took noticeable seconds.
+	parallelFor(h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			src := img.Pix[y*img.Stride : y*img.Stride+w*4]
+			for x := 0; x < w; x++ {
+				var dx, dy int
+				switch orientation {
+				case 2: // mirrored horizontally
+					dx, dy = w-1-x, y
+				case 3: // rotated 180°
+					dx, dy = w-1-x, h-1-y
+				case 4: // mirrored vertically
+					dx, dy = x, h-1-y
+				case 5: // transposed
+					dx, dy = y, x
+				case 6: // stored rotated 90° CCW → rotate 90° CW to fix
+					dx, dy = h-1-y, x
+				case 7: // transversed
+					dx, dy = h-1-y, w-1-x
+				case 8: // stored rotated 90° CW → rotate 90° CCW to fix
+					dx, dy = y, w-1-x
+				}
+				copy(dst.Pix[dy*dst.Stride+dx*4:dy*dst.Stride+dx*4+4], src[x*4:x*4+4])
 			}
-			dst.SetRGBA(dx, dy, img.RGBAAt(x, y))
 		}
-	}
+	})
 	return dst
 }
