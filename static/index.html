@@ -34,10 +34,12 @@
         <p class="drop-hint-sub">JPG or PNG · depth planes are computed locally, nothing leaves your machine</p>
       </div>
       <img id="preview-image" class="preview-image hidden" alt="Plane preview" />
-      <!-- Busy overlay: shown while depth inference runs (LoadImage) -->
+      <!-- Busy overlay: shown while depth inference / export / copy runs.
+           The bar tracks backend "progress" events (item 4). -->
       <div id="preview-busy" class="preview-busy hidden">
         <div class="spinner"></div>
         <p id="preview-busy-text">Analyzing depth…</p>
+        <div class="progress-track"><div id="preview-progress" class="progress-fill"></div></div>
       </div>
       <!-- Unobtrusive stage timing, e.g. "preview 42 ms" (BUILD.md Phase 5.4) -->
       <span id="preview-timing" class="preview-timing hidden"></span>
@@ -83,6 +85,14 @@
             <option value="png">PNG (transparent)</option>
             <option value="jpg">JPG (on background)</option>
           </select>
+        </label>
+        <label class="field">
+          <span class="field-label">Output size <span id="export-scale-value" class="field-value">100%</span></span>
+          <input id="export-scale" type="range" min="10" max="100" step="5" value="100" disabled />
+        </label>
+        <label class="field">
+          <span class="field-label">JPG quality <span id="jpg-quality-value" class="field-value">92</span></span>
+          <input id="jpg-quality" type="range" min="1" max="100" step="1" value="92" disabled />
         </label>
         <label class="field">
           <span class="field-label">JPG background</span>

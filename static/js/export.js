@@ -1,68 +1,104 @@
-// export.js — export-to-file and copy-to-clipboard actions.
+// export.js — export-to-file (with native Save-As dialog) and copy-to-clipboard.
 
 import {
   apiExportPlanes,
+  apiSelectExportPath,
   apiCopyPlanesToClipboard,
   apiOpenOutputFolder,
 } from "./api.js";
 import { state } from "./state.js";
-import { showToast, showConfirm } from "./components.js";
+import { showToast } from "./components.js";
 import { previewRequest } from "./preview.js";
+import { setBusy } from "./image.js";
 
-/** exportRequest(overwrite) — ExportRequest built from the current state. */
-function exportRequest(overwrite) {
+/** outputRequest() — OutputRequest (selection + output scale), shared by export and copy. */
+function outputRequest() {
   return {
     ...previewRequest(),
-    format: state.exportFormat,
-    backgroundHex: state.jpgBackgroundHex,
-    outputPath: "", // "" = backend derives <name>_plane<i>.<ext> next to the source
-    overwrite,
+    scalePct: state.exportScalePct,
   };
 }
 
+/** exportRequest(outputPath) — full ExportRequest for the chosen destination. */
+function exportRequest(outputPath) {
+  return {
+    ...outputRequest(),
+    format: state.exportFormat,
+    jpgQuality: state.jpgQuality,
+    backgroundHex: state.jpgBackgroundHex,
+    outputPath,
+    // The native Save-As dialog already asked about replacing an existing
+    // file, so a path chosen there is an explicit overwrite confirmation (§7.1).
+    overwrite: true,
+  };
+}
+
+/** formatBytes(n) — human-friendly size: 245760 → "240 KB", 23068672 → "22.0 MB". */
+function formatBytes(n) {
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 /**
- * doExport(overwrite) — run the export; on an "already exists" refusal ask
- * the user and retry once with the overwrite flag (never silently — §7.1).
+ * doExport() — ask WHERE to save with the native dialog (item 9), then run
+ * the export with a live progress bar (item 4).
  */
-async function doExport(overwrite = false) {
+async function doExport() {
   const btn = document.getElementById("btn-export");
   btn.disabled = true;
   try {
-    const result = await apiExportPlanes(exportRequest(overwrite));
-    const kb = Math.round(result.fileSize / 1024);
-    showToast(`Exported ${result.width}×${result.height} (${kb} KB)`, "success", {
-      label: "Open folder",
-      onClick: () => apiOpenOutputFolder(result.outputPath)
-        .catch((err) => showToast(`Could not open folder: ${err}`, "error")),
-    });
+    // Native Save-As dialog, pre-filled with the derived name ("" = cancelled).
+    const path = await apiSelectExportPath(exportRequest(""));
+    if (!path) return;
+
+    setBusy(true, "Exporting…");
+    const result = await apiExportPlanes(exportRequest(path));
+    showToast(
+      `Exported ${result.width}×${result.height} (${formatBytes(result.fileSize)})`,
+      "success",
+      {
+        label: "Open folder",
+        onClick: () => apiOpenOutputFolder(result.outputPath)
+          .catch((err) => showToast(`Could not open folder: ${err}`, "error")),
+      },
+    );
   } catch (err) {
-    const msg = String(err?.message ?? err);
-    if (!overwrite && msg.includes("already exists")) {
-      const ok = await showConfirm(`${msg}\n\nOverwrite it?`);
-      if (ok) return doExport(true);
-    } else {
-      showToast(`Export failed: ${msg}`, "error");
-    }
+    showToast(`Export failed: ${String(err?.message ?? err)}`, "error");
   } finally {
+    setBusy(false);
     btn.disabled = !state.image;
   }
 }
 
-/** doCopy() — full-resolution transparent PNG onto the Windows clipboard. */
+/** doCopy() — transparent PNG at the chosen output scale onto the clipboard. */
 async function doCopy() {
   const btn = document.getElementById("btn-copy");
   btn.disabled = true;
   try {
-    await apiCopyPlanesToClipboard(previewRequest());
-    showToast("Copied — paste into PowerPoint with transparency", "success");
+    setBusy(true, "Copying to clipboard…");
+    const result = await apiCopyPlanesToClipboard(outputRequest());
+    const size = formatBytes(result.pngBytes);
+    showToast(
+      `Copied ${result.width}×${result.height} (${size}) — paste into PowerPoint with transparency`,
+      "success",
+    );
+    // A huge clipboard payload is what makes Office choke on paste (item 5) —
+    // point at the mitigation instead of leaving the user to find out.
+    if (result.pngBytes > 15 * 1024 * 1024) {
+      showToast(
+        `${size} is a lot for the clipboard — lower "Output size" if pasting is slow`,
+        "info",
+      );
+    }
   } catch (err) {
-    showToast(`Copy failed: ${err}`, "error");
+    showToast(`Copy failed: ${String(err?.message ?? err)}`, "error");
   } finally {
+    setBusy(false);
     btn.disabled = !state.image;
   }
 }
 
 export function initExport() {
-  document.getElementById("btn-export").addEventListener("click", () => doExport(false));
+  document.getElementById("btn-export").addEventListener("click", doExport);
   document.getElementById("btn-copy").addEventListener("click", doCopy);
 }

@@ -111,19 +111,25 @@ func (a *App) LoadImage(path string) (ImageInfo, error) {
 	}
 
 	// Stage 1: decode + EXIF orientation + working copy.
+	a.emitProgress("load", 5, "Decoding image…")
 	original, err := loadImageFile(path)
 	if err != nil {
 		return ImageInfo{}, err
 	}
+	a.emitProgress("load", 25, "Preparing working copy…")
 	working := makeWorkingCopy(original)
 
 	// Stage 2: depth inference on the working copy, timed for the UI.
+	// Inference is one opaque ONNX Run call, so the bar holds at 35 % with a
+	// descriptive label while it runs — stage names, not fake percentages.
+	a.emitProgress("load", 35, "Running depth inference…")
 	start := time.Now()
 	depth, w, h, err := a.engine.Infer(working)
 	if err != nil {
 		return ImageInfo{}, err
 	}
 	inferenceMs := time.Since(start).Milliseconds()
+	a.emitProgress("load", 90, "Caching depth map…")
 
 	// Replace the whole cache under lock: a new image invalidates every
 	// downstream stage (labels, masks) as well.
@@ -141,6 +147,7 @@ func (a *App) LoadImage(path string) (ImageInfo, error) {
 	a.cache.mask = nil
 	a.cache.mu.Unlock()
 
+	a.emitProgress("load", 100, "Done")
 	return ImageInfo{
 		Path:          path,
 		Width:         original.Bounds().Dx(),
@@ -303,10 +310,42 @@ func encodePreviewPNG(img image.Image) (string, error) {
 	return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
 }
 
-// fullResSelection rebuilds the current selection at ORIGINAL resolution:
-// it returns the full-resolution source image plus the selection mask built
-// from the upscaled label map with proportionally scaled parameters (§7.3).
-func (a *App) fullResSelection(req PreviewRequest) (*image.RGBA, []float32, string, error) {
+// emitProgress publishes a ProgressEvent on the Wails event bus. The frontend
+// listens on "progress" and renders a live bar (item 4). Safe to call before
+// startup completed (ctx nil = silently dropped, e.g. in unit tests).
+func (a *App) emitProgress(stage string, percent int, message string) {
+	if a.ctx == nil {
+		return
+	}
+	runtime.EventsEmit(a.ctx, "progress", ProgressEvent{
+		Stage: stage, Percent: percent, Message: message,
+	})
+}
+
+// clampScalePct normalises the output-scale request: 0 means "not set" and
+// falls back to 100 %; anything else is clamped to the sane 10–100 range.
+func clampScalePct(pct int) int {
+	if pct == 0 {
+		return 100
+	}
+	if pct < 10 {
+		return 10
+	}
+	if pct > 100 {
+		return 100
+	}
+	return pct
+}
+
+// outputSelection rebuilds the current selection at OUTPUT resolution: the
+// original size scaled by req.ScalePct (100 % = original, §7.3). It returns
+// the scaled source image plus the selection mask built from the upscaled
+// label map with proportionally scaled parameters.
+//
+// Building the mask directly at the target size (instead of full resolution
+// followed by a downscale) both skips a whole full-res pass and keeps the
+// feather σ scaling consistent: σ_output = σ_preview × outputWidth / workingWidth.
+func (a *App) outputSelection(req OutputRequest) (*image.RGBA, []float32, string, error) {
 	a.cache.mu.Lock()
 	defer a.cache.mu.Unlock()
 	if a.cache.original == nil {
@@ -321,20 +360,68 @@ func (a *App) fullResSelection(req PreviewRequest) (*image.RGBA, []float32, stri
 
 	original := a.cache.original.(*image.RGBA)
 	origW, origH := original.Bounds().Dx(), original.Bounds().Dy()
+
+	// Apply the output scale (item 2): the user's lever against oversized
+	// PNG exports and clipboard payloads.
+	pct := clampScalePct(req.ScalePct)
+	outW, outH := origW, origH
+	source := original
+	if pct < 100 {
+		outW = origW * pct / 100
+		outH = origH * pct / 100
+		if outW < 1 {
+			outW = 1
+		}
+		if outH < 1 {
+			outH = 1
+		}
+		scaled := image.NewRGBA(image.Rect(0, 0, outW, outH))
+		xdraw.CatmullRom.Scale(scaled, scaled.Bounds(), original, original.Bounds(), xdraw.Src, nil)
+		source = scaled
+	}
+
 	mask := buildFullResMask(a.cache.labels, a.cache.workingWidth, a.cache.workingHeight,
-		origW, origH, req)
-	return original, mask, a.cache.sourcePath, nil
+		outW, outH, req.PreviewRequest)
+	return source, mask, a.cache.sourcePath, nil
 }
 
-// ExportPlanes rebuilds the selected masks at ORIGINAL resolution (preview ≠
-// export, CLAUDE.md §7.3) and writes a transparent PNG or a JPG on the chosen
-// background colour next to the source image.
+// SelectExportPath opens the native "Save as" dialog (item 9), pre-filled
+// with the auto-derived export name next to the source image. Returns the
+// chosen path, or "" if the user cancelled (not an error). The dialog itself
+// asks about replacing an existing file, so a path returned here counts as an
+// explicit overwrite confirmation (§7.1).
+func (a *App) SelectExportPath(req ExportRequest) (string, error) {
+	a.cache.mu.Lock()
+	sourcePath := a.cache.sourcePath
+	a.cache.mu.Unlock()
+	if sourcePath == "" {
+		return "", fmt.Errorf("no image loaded — open an image first")
+	}
+
+	defaultPath := exportFileName(sourcePath, req.PlaneIDs, req.Invert, req.Format)
+	filter := runtime.FileFilter{DisplayName: "PNG image (*.png)", Pattern: "*.png"}
+	if req.Format == "jpg" {
+		filter = runtime.FileFilter{DisplayName: "JPG image (*.jpg)", Pattern: "*.jpg;*.jpeg"}
+	}
+	return runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+		Title:                "Export planes as…",
+		DefaultDirectory:     filepath.Dir(defaultPath),
+		DefaultFilename:      filepath.Base(defaultPath),
+		Filters:              []runtime.FileFilter{filter},
+		CanCreateDirectories: true,
+	})
+}
+
+// ExportPlanes rebuilds the selected masks at output resolution (preview ≠
+// export, CLAUDE.md §7.3; output scale per item 2) and writes a transparent
+// PNG or a JPG on the chosen background colour.
 func (a *App) ExportPlanes(req ExportRequest) (ExportResult, error) {
 	if req.Format != "png" && req.Format != "jpg" {
 		return ExportResult{}, fmt.Errorf("unknown export format %q (want \"png\" or \"jpg\")", req.Format)
 	}
 
-	original, mask, sourcePath, err := a.fullResSelection(req.PreviewRequest)
+	a.emitProgress("export", 5, "Building full-resolution mask…")
+	source, mask, sourcePath, err := a.outputSelection(req.OutputRequest)
 	if err != nil {
 		return ExportResult{}, err
 	}
@@ -351,44 +438,60 @@ func (a *App) ExportPlanes(req ExportRequest) (ExportResult, error) {
 	start := time.Now()
 	var size int64
 	if req.Format == "png" {
-		size, err = writePNGFile(ApplyAlpha(original, mask), outPath)
+		a.emitProgress("export", 55, "Encoding PNG…")
+		size, err = writePNGFile(ApplyAlpha(source, mask), outPath)
 	} else {
 		bg, cerr := parseHexColor(req.BackgroundHex)
 		if cerr != nil {
 			return ExportResult{}, cerr
 		}
-		size, err = writeJPGFile(CompositeOnColor(original, mask, bg), outPath)
+		a.emitProgress("export", 55, "Encoding JPG…")
+		size, err = writeJPGFile(CompositeOnColor(source, mask, bg), outPath, req.JpgQuality)
 	}
 	if err != nil {
 		return ExportResult{}, err
 	}
+	a.emitProgress("export", 100, "Done")
 	log.Printf("export: %s (%d bytes) in %d ms", outPath, size, time.Since(start).Milliseconds())
 
 	return ExportResult{
 		OutputPath: outPath,
-		Width:      original.Bounds().Dx(),
-		Height:     original.Bounds().Dy(),
+		Width:      source.Bounds().Dx(),
+		Height:     source.Bounds().Dy(),
 		FileSize:   size,
 	}, nil
 }
 
-// CopyPlanesToClipboard places a full-resolution transparent PNG on the
+// CopyPlanesToClipboard places a transparent PNG at output resolution on the
 // Windows clipboard using the registered "PNG" clipboard format (plus a
 // CF_DIBV5 fallback), so pasting into PowerPoint preserves transparency
-// (CF_DIB alone would lose alpha — CLAUDE.md §7.4).
-func (a *App) CopyPlanesToClipboard(req PreviewRequest) error {
-	original, mask, _, err := a.fullResSelection(req)
+// (CF_DIB alone would lose alpha — CLAUDE.md §7.4). The returned CopyResult
+// tells the UI how big the payload was — outsized clipboard images are what
+// made PowerPoint struggle (item 5), and the output scale (item 2) is the fix.
+func (a *App) CopyPlanesToClipboard(req OutputRequest) (CopyResult, error) {
+	a.emitProgress("copy", 5, "Building full-resolution mask…")
+	source, mask, _, err := a.outputSelection(req)
 	if err != nil {
-		return err
+		return CopyResult{}, err
 	}
 
 	// Build the transparent cut-out and its PNG encoding in memory.
-	cutout := ApplyAlpha(original, mask)
+	a.emitProgress("copy", 45, "Encoding PNG…")
+	cutout := ApplyAlpha(source, mask)
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, cutout); err != nil {
-		return fmt.Errorf("failed to encode clipboard PNG: %w", err)
+		return CopyResult{}, fmt.Errorf("failed to encode clipboard PNG: %w", err)
 	}
-	return copyPNGToClipboard(buf.Bytes(), cutout)
+	a.emitProgress("copy", 80, "Placing on the clipboard…")
+	if err := copyPNGToClipboard(buf.Bytes(), cutout); err != nil {
+		return CopyResult{}, err
+	}
+	a.emitProgress("copy", 100, "Done")
+	return CopyResult{
+		Width:    cutout.Bounds().Dx(),
+		Height:   cutout.Bounds().Dy(),
+		PngBytes: int64(buf.Len()),
+	}, nil
 }
 
 // LoadSettings reads smartplanedetection_default.json from the directory

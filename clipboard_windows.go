@@ -20,6 +20,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -178,8 +179,22 @@ func copyPNGToClipboard(pngBytes []byte, img *image.NRGBA) error {
 
 	// Open the clipboard (0 = no owning window) and always close it again —
 	// a clipboard left open blocks every other application on the system.
-	if r, _, _ := procOpenClipboard.Call(0); r == 0 {
-		return fmt.Errorf("cannot open the clipboard (another app may be holding it)")
+	//
+	// OpenClipboard fails whenever ANY other process holds the clipboard at
+	// that instant — clipboard managers, Office's clipboard listener and
+	// remote-desktop tools grab it constantly and briefly. The standard cure
+	// (item 5) is a short retry loop with backoff instead of failing on the
+	// first attempt.
+	opened := false
+	for attempt, delay := 0, 20*time.Millisecond; attempt < 6; attempt, delay = attempt+1, delay*2 {
+		if r, _, _ := procOpenClipboard.Call(0); r != 0 {
+			opened = true
+			break
+		}
+		time.Sleep(delay) // 20, 40, 80, 160, 320 ms — ~0.6 s worst case
+	}
+	if !opened {
+		return fmt.Errorf("cannot open the clipboard — another application is holding it; close clipboard managers and try again")
 	}
 	defer procCloseClipboard.Call()
 

@@ -62,12 +62,30 @@ type PreviewRequest struct {
 	BackgroundHex string  `json:"backgroundHex"` // background colour for JPG previews, e.g. "#ffffff"
 }
 
-// ExportRequest extends PreviewRequest with the on-disk output options.
+// OutputRequest extends PreviewRequest with the options shared by BOTH output
+// paths (file export and clipboard copy): the output scale. Scaling down is
+// the user's lever against multi-megabyte PNGs — a 9 MB JPG source easily
+// becomes a 20+ MB PNG at full resolution because PNG is lossless (item 2).
+type OutputRequest struct {
+	PreviewRequest     // embedded: same plane selection + feather as preview
+	ScalePct       int `json:"scalePct"` // output size as % of the original (10–100; 0 = 100)
+}
+
+// ExportRequest extends OutputRequest with the on-disk output options.
 type ExportRequest struct {
-	PreviewRequest        // embedded: same plane selection + feather as preview
-	Format         string `json:"format"`     // "png" (transparent) or "jpg" (on background)
-	OutputPath     string `json:"outputPath"` // destination file; "" = auto next to source
-	Overwrite      bool   `json:"overwrite"`  // must be true to replace an existing file (§7.1)
+	OutputRequest        // embedded: plane selection + output scale
+	Format        string `json:"format"`     // "png" (transparent) or "jpg" (on background)
+	JpgQuality    int    `json:"jpgQuality"` // JPEG encoder quality 1–100 (0 = default 92); ignored for PNG
+	OutputPath    string `json:"outputPath"` // destination file; "" = auto next to source
+	Overwrite     bool   `json:"overwrite"`  // must be true to replace an existing file (§7.1)
+}
+
+// CopyResult reports what was placed on the clipboard, so the UI can show the
+// size (oversized clipboard images are exactly what made PowerPoint struggle).
+type CopyResult struct {
+	Width    int   `json:"width"`    // copied pixel width
+	Height   int   `json:"height"`   // copied pixel height
+	PngBytes int64 `json:"pngBytes"` // size of the PNG placed on the clipboard
 }
 
 // ExportResult reports where the export landed and how big it is.
@@ -88,7 +106,18 @@ type Settings struct {
 	KRangeMax        int     `json:"kRangeMax"`        // auto-k sweep upper bound, default 6
 	ExportFormat     string  `json:"exportFormat"`     // "png" or "jpg"
 	JpgBackgroundHex string  `json:"jpgBackgroundHex"` // background colour for JPG export
+	ExportScalePct   int     `json:"exportScalePct"`   // output scale % for export/copy, default 100
+	JpgQuality       int     `json:"jpgQuality"`       // JPEG encoder quality 1–100, default 92
 	LastDirectory    string  `json:"lastDirectory"`    // last folder an image was opened from
+}
+
+// ProgressEvent is emitted to the frontend over the Wails event bus ("progress")
+// while a long operation runs, so the UI can show a live progress bar instead
+// of a frozen spinner (item 4).
+type ProgressEvent struct {
+	Stage   string `json:"stage"`   // machine-readable stage: "load", "export", "copy"
+	Percent int    `json:"percent"` // 0–100
+	Message string `json:"message"` // human-readable step, e.g. "Running depth inference…"
 }
 
 // ---------------------------------------------------------------------------

@@ -31,6 +31,8 @@ func defaultSettings() Settings {
 		KRangeMax:        6,
 		ExportFormat:     "png",
 		JpgBackgroundHex: "#ffffff",
+		ExportScalePct:   100, // full resolution unless the user dials it down
+		JpgQuality:       92,  // the validated default JPG encoder quality
 	}
 }
 

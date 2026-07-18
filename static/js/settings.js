@@ -60,6 +60,8 @@ function currentSettings() {
     kRangeMax: 6,
     exportFormat: state.exportFormat,
     jpgBackgroundHex: state.jpgBackgroundHex,
+    exportScalePct: state.exportScalePct,
+    jpgQuality: state.jpgQuality,
     lastDirectory: state.image ? state.image.path : "",
   };
 }
@@ -75,6 +77,8 @@ function applySettings(s) {
   state.morphKernelPx = s.morphKernelPx ?? 7;
   state.exportFormat = s.exportFormat;
   state.jpgBackgroundHex = s.jpgBackgroundHex || "#ffffff";
+  state.exportScalePct = s.exportScalePct || 100;
+  state.jpgQuality = s.jpgQuality || 92;
 
   document.getElementById("plane-count").value = state.planeCount;
   document.getElementById("plane-count-value").textContent = planeCountLabel(state.planeCount);
@@ -84,13 +88,18 @@ function applySettings(s) {
   document.getElementById("morph-value").textContent = `${state.morphKernelPx} px`;
   document.getElementById("export-format").value = state.exportFormat;
   document.getElementById("jpg-background").value = state.jpgBackgroundHex;
+  document.getElementById("export-scale").value = state.exportScalePct;
+  document.getElementById("export-scale-value").textContent = `${state.exportScalePct}%`;
+  document.getElementById("jpg-quality").value = state.jpgQuality;
+  document.getElementById("jpg-quality-value").textContent = String(state.jpgQuality);
   updateBackgroundEnabled();
 }
 
-/** The background colour picker only matters for JPG output. */
+/** The background colour picker and quality slider only matter for JPG output. */
 function updateBackgroundEnabled() {
-  document.getElementById("jpg-background").disabled =
-    state.exportFormat !== "jpg" || !state.image;
+  const notJpg = state.exportFormat !== "jpg" || !state.image;
+  document.getElementById("jpg-background").disabled = notJpg;
+  document.getElementById("jpg-quality").disabled = notJpg;
 }
 
 /**
@@ -101,7 +110,7 @@ function updateBackgroundEnabled() {
 export function enableControls() {
   for (const id of [
     "plane-count", "feather", "morph-kernel",
-    "export-format", "invert-selection",
+    "export-format", "export-scale", "invert-selection",
     "btn-copy", "btn-export", "btn-save-settings", "btn-auto-k",
   ]) {
     document.getElementById(id).disabled = false;
@@ -173,6 +182,19 @@ export function initSettings() {
   const bg = document.getElementById("jpg-background");
   bg.addEventListener("input", () => {
     state.jpgBackgroundHex = bg.value;
+  });
+
+  // --- Output size (export/copy scale %) + JPG quality (item 2) ----------
+  // These only affect export/copy, never the preview — no refresh needed.
+  const scale = document.getElementById("export-scale");
+  scale.addEventListener("input", () => {
+    state.exportScalePct = Number(scale.value);
+    document.getElementById("export-scale-value").textContent = `${state.exportScalePct}%`;
+  });
+  const quality = document.getElementById("jpg-quality");
+  quality.addEventListener("input", () => {
+    state.jpgQuality = Number(quality.value);
+    document.getElementById("jpg-quality-value").textContent = String(state.jpgQuality);
   });
 
   // --- Save settings -------------------------------------------------------

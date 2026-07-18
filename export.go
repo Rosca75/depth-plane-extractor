@@ -25,8 +25,9 @@ import (
 	"strings"
 )
 
-// jpegQuality is the encoder quality for JPG exports (BUILD.md Phase 4.2).
-const jpegQuality = 92
+// defaultJpegQuality is the encoder quality for JPG exports when the request
+// doesn't carry an explicit quality (BUILD.md Phase 4.2 default).
+const defaultJpegQuality = 92
 
 // ---------------------------------------------------------------------------
 // Full-resolution mask rebuild
@@ -157,14 +158,18 @@ func writePNGFile(img *image.NRGBA, path string) (int64, error) {
 }
 
 // writeJPGFile encodes an opaque RGBA image (already composited on its
-// background colour) to disk at the fixed export quality.
-func writeJPGFile(img *image.RGBA, path string) (int64, error) {
+// background colour) to disk. quality is the JPEG encoder quality 1–100;
+// 0 (or out of range) falls back to the default (92).
+func writeJPGFile(img *image.RGBA, path string, quality int) (int64, error) {
+	if quality < 1 || quality > 100 {
+		quality = defaultJpegQuality
+	}
 	f, err := os.Create(path)
 	if err != nil {
 		return 0, fmt.Errorf("cannot create %s: %w", path, err)
 	}
 	defer f.Close()
-	if err := jpeg.Encode(f, img, &jpeg.Options{Quality: jpegQuality}); err != nil {
+	if err := jpeg.Encode(f, img, &jpeg.Options{Quality: quality}); err != nil {
 		return 0, fmt.Errorf("JPG encode failed: %w", err)
 	}
 	info, err := f.Stat()

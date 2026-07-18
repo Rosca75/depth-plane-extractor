@@ -150,6 +150,23 @@ input:disabled, select:disabled { opacity: 0.45; cursor: not-allowed; }
 
 @keyframes spin { to { transform: rotate(360deg); } }
 
+/* ── Progress bar inside the busy overlay (backend "progress" events) ── */
+.progress-track {
+  width: 220px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.progress-fill {
+  width: 0%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.15s ease-out;
+}
+
 /* ── Preview timing badge ("preview 42 ms", bottom-right corner) ─────── */
 .preview-timing {
   position: absolute;

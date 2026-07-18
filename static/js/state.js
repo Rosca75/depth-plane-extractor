@@ -21,6 +21,8 @@ export const state = {
   // Export options.
   exportFormat: "png",
   jpgBackgroundHex: "#ffffff",
+  exportScalePct: 100,   // output size as % of the original (export AND copy)
+  jpgQuality: 92,        // JPEG encoder quality 1–100
 
   // Auto-k results (filled by SuggestPlaneCount): the suggestion the user
   // can override, and the per-k silhouette scores shown under the slider.

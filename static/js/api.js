@@ -46,7 +46,15 @@ export function apiExportPlanes(req) {
   return go().ExportPlanes(req);
 }
 
-/** Copies the selection to the Windows clipboard as transparent PNG. */
+/**
+ * Opens the native "Save as" dialog pre-filled with the derived export name;
+ * resolves to the chosen path ("" if cancelled).
+ */
+export function apiSelectExportPath(req) {
+  return go().SelectExportPath(req);
+}
+
+/** Copies the selection to the Windows clipboard; resolves to CopyResult. */
 export function apiCopyPlanesToClipboard(req) {
   return go().CopyPlanesToClipboard(req);
 }
@@ -78,4 +86,15 @@ export function apiOnFileDrop(callback) {
   if (!rt?.OnFileDrop) return; // e.g. opened in a plain browser — no drop support
   // `true` = only elements styled with --wails-drop-target accept the drop.
   rt.OnFileDrop((x, y, paths) => callback(paths), true);
+}
+
+/**
+ * Subscribes to backend progress events (Wails event bus, "progress").
+ * `callback({ stage, percent, message })` fires while LoadImage, ExportPlanes
+ * or CopyPlanesToClipboard is running, so the UI can show a live bar.
+ */
+export function apiOnProgress(callback) {
+  const rt = window.runtime;
+  if (!rt?.EventsOn) return; // plain browser — no event bus
+  rt.EventsOn("progress", callback);
 }

@@ -75,7 +75,23 @@ wails build -platform windows/amd64    # production build → build/bin/
 | Morphology kernel | 0–21 px | 7 px | Open/close cleanup of speckles and holes |
 | Invert selection | on/off | off | Export everything EXCEPT the chosen planes |
 | Export format | PNG / JPG | PNG | PNG keeps transparency; JPG flattens |
+| Output size | 10–100 % | 100 % | Scales export **and** clipboard copies; the lever against huge files |
+| JPG quality | 1–100 | 92 | JPEG encoder quality; ignored for PNG |
 | JPG background | any colour | white | Only used for JPG export |
+
+## Why is my PNG export bigger than the source JPG?
+
+That is expected, not a bug. JPEG is a **lossy** format that throws away
+detail the eye barely notices — a 24 MP photo can squeeze into 9 MB. PNG is
+**lossless** (it must be: it is the only common format PowerPoint pastes with
+transparency), so the same 24 MP of pixels typically needs 20 MB+ no matter
+what created them. There is no "PNG quality" dial that changes this — PNG's
+compression level only trades CPU time, not fidelity or much size.
+
+If the file is too big (or pasting a huge copy makes PowerPoint sluggish),
+lower **Output size**: 50 % halves each dimension, which is roughly a **4×**
+smaller file — and for slides, even 50 % of a 24 MP photo is far more
+resolution than a projector will ever show.
 
 ## Settings file
 

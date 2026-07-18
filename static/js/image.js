@@ -1,20 +1,37 @@
 // image.js — the open/load flow: pick (or drop) a file, load it, run depth
 // inference, then auto-suggest a plane count and produce the first preview.
 
-import { apiSelectImageFile, apiLoadImage, apiOnFileDrop } from "./api.js";
+import { apiSelectImageFile, apiLoadImage, apiOnFileDrop, apiOnProgress } from "./api.js";
 import { state } from "./state.js";
 import { showToast } from "./components.js";
 import { formatMs } from "./helpers.js";
 import { slicePlanes } from "./planes.js";
 import { suggestPlaneCount, enableControls } from "./settings.js";
 
-/** setBusy(on, text) — toggle the spinner overlay in the preview zone. */
-function setBusy(on, text = "Analyzing depth…") {
+/**
+ * setBusy(on, text) — toggle the busy overlay in the preview zone. Shared by
+ * the load flow here and the export/copy flows in export.js. Resets the
+ * progress bar so a fresh operation never shows the previous one's fill.
+ */
+export function setBusy(on, text = "Analyzing depth…") {
   state.busy = on;
   const overlay = document.getElementById("preview-busy");
   document.getElementById("preview-busy-text").textContent = text;
+  document.getElementById("preview-progress").style.width = "0%";
   overlay.classList.toggle("hidden", !on);
   document.getElementById("btn-open").disabled = on;
+}
+
+/**
+ * Progress events from the backend (LoadImage / ExportPlanes /
+ * CopyPlanesToClipboard) drive the bar and the step label live (item 4).
+ */
+function onProgress(evt) {
+  if (!state.busy || !evt) return;
+  document.getElementById("preview-progress").style.width = `${evt.percent}%`;
+  if (evt.message) {
+    document.getElementById("preview-busy-text").textContent = evt.message;
+  }
 }
 
 /**
@@ -95,4 +112,7 @@ export function initImage() {
   apiOnFileDrop((paths) => {
     if (paths && paths.length > 0) loadImage(paths[0]);
   });
+
+  // Backend progress events → the busy overlay's bar (item 4).
+  apiOnProgress(onProgress);
 }
