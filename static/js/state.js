@@ -29,6 +29,14 @@ export const state = {
   suggestedK: 0,
   silhouetteScores: null, // { 2: 0.68, 3: 0.70, … } or null before first run
 
+  // Refine toolbox (item 3): active tool and its settings.
+  refineTool: "",          // "" (pan/zoom) | "wand-include" | "wand-exclude" | "rect-include" | "rect-exclude"
+  refineTolerance: 25,     // wand colour sensitivity 0–100
+  refineRadius: 0,         // wand zone limit in working px; 0 = whole image
+  refineContiguous: true,  // true = flood fill; false = match colour anywhere
+  refineUndoDepth: 0,      // backend undo stack depth (drives button state)
+  refineRedoDepth: 0,
+
   // UI flags.
   busy: false,           // true while a backend call is in flight
 };

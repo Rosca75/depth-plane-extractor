@@ -230,7 +230,7 @@ func TestCompositeOnColor(t *testing.T) {
 func TestBuildSelectionMaskInvert(t *testing.T) {
 	// 4×1 image: labels [0 0 1 1]. No morphology, no feather.
 	labels := []uint8{0, 0, 1, 1}
-	m := BuildSelectionMask(labels, 4, 1, []int{0}, 0, true, 0)
+	m := BuildSelectionMask(labels, 4, 1, []int{0}, 0, true, 0, nil)
 	want := []float32{0, 0, 1, 1}
 	for i := range want {
 		if m[i] != want[i] {

@@ -10,6 +10,7 @@ import { state } from "./state.js";
 import { showToast } from "./components.js";
 import { refreshPreview } from "./preview.js";
 import { slicePlanes } from "./planes.js";
+import { enableRefineControls } from "./refine.js";
 
 /**
  * suggestPlaneCount() — run the silhouette sweep, remember + display the
@@ -115,6 +116,7 @@ export function enableControls() {
   ]) {
     document.getElementById(id).disabled = false;
   }
+  enableRefineControls();
   updateBackgroundEnabled();
 }
 

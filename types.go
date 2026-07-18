@@ -45,6 +45,32 @@ type CropRequest struct {
 	Y1 float64 `json:"y1"` // bottom edge, 0–1
 }
 
+// RefineRequest is one manual correction to the automatic plane selection
+// (item 3): a magic-wand click or a rectangle, either INCLUDING pixels the
+// depth slicing wrongly dropped or EXCLUDING pixels it wrongly kept.
+// Coordinates are in WORKING-COPY pixels (the resolution every interactive
+// stage runs at); export upscales the result like everything else.
+type RefineRequest struct {
+	Tool       string  `json:"tool"` // "wand" (colour-based region) or "rect"
+	Mode       string  `json:"mode"` // "include" or "exclude"
+	X          int     `json:"x"`    // wand: seed pixel x
+	Y          int     `json:"y"`    // wand: seed pixel y
+	X0         int     `json:"x0"`   // rect: corners (any order, clamped)
+	Y0         int     `json:"y0"`
+	X1         int     `json:"x1"`
+	Y1         int     `json:"y1"`
+	Tolerance  float64 `json:"tolerance"`  // wand sensitivity 0–100: how far a colour may drift from the seed
+	RadiusPx   int     `json:"radiusPx"`   // wand zone limit around the seed; 0 = whole image
+	Contiguous bool    `json:"contiguous"` // wand: true = flood fill from the seed; false = match the colour anywhere
+}
+
+// RefineState reports the undo/redo stack depths after a refine call, so the
+// UI can enable/disable its buttons truthfully.
+type RefineState struct {
+	UndoDepth int `json:"undoDepth"` // how many actions can be undone
+	RedoDepth int `json:"redoDepth"` // how many undone actions can be re-applied
+}
+
 // SliceRequest asks the backend to slice the cached depth map into planes.
 type SliceRequest struct {
 	PlaneCount int   `json:"planeCount"` // number of depth planes (k in k-means)
@@ -170,10 +196,22 @@ type pipelineCache struct {
 	labels     []uint8   // per-pixel plane index at working size, row-major (k ≤ 12 fits a byte, and a byte per pixel keeps the full-resolution upscale at export time cheap)
 	centroids  []float64 // cluster centroids, descending (plane 0 = nearest)
 
+	// --- Stage 3.5: manual refinements (item 3) ---
+	// refineOps is the ordered list of applied wand/rect corrections;
+	// refineRedo holds undone ops for redo. refineLayer is the materialised
+	// result at working size: +1 forces a pixel INTO the selection, −1 forces
+	// it OUT, 0 leaves the plane mask alone. refineVersion bumps on every
+	// change and is part of the stage-4 cache key.
+	refineOps     []RefineRequest
+	refineRedo    []RefineRequest
+	refineLayer   []float32
+	refineVersion int
+
 	// --- Stage 4: combined selection mask ---
-	// The mask is built from (planeIDs, morphKernelPx, invert, featherPx);
-	// maskKey is a canonical string of those inputs so a repeat request with
-	// identical settings reuses the cached mask instead of rebuilding it.
+	// The mask is built from (planeIDs, morphKernelPx, invert, featherPx,
+	// refineVersion); maskKey is a canonical string of those inputs so a
+	// repeat request with identical settings reuses the cached mask instead
+	// of rebuilding it.
 	maskKey string
 	mask    []float32 // soft selection mask at working size, row-major
 }

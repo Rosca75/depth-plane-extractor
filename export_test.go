@@ -92,7 +92,7 @@ func TestFullResMaskScaling(t *testing.T) {
 
 	// No morphology/feather: the full-res mask is the upscaled binary mask.
 	req := PreviewRequest{PlaneIDs: []int{0}}
-	mask := buildFullResMask(labels, ww, wh, 16, 8, req)
+	mask := buildFullResMask(labels, ww, wh, 16, 8, req, nil)
 	if len(mask) != 16*8 {
 		t.Fatalf("mask length %d, want %d", len(mask), 16*8)
 	}
@@ -112,8 +112,8 @@ func TestFullResMaskScaling(t *testing.T) {
 	// scaled σ=2 must produce (approximately) the same value at corresponding
 	// positions — that is what "export matches preview, just sharper" means.
 	reqF := PreviewRequest{PlaneIDs: []int{0}, FeatherPx: 1}
-	workMask := BuildSelectionMask(labels, ww, wh, []int{0}, 0, false, 1)
-	fullMask := buildFullResMask(labels, ww, wh, 16, 8, reqF)
+	workMask := BuildSelectionMask(labels, ww, wh, []int{0}, 0, false, 1, nil)
+	fullMask := buildFullResMask(labels, ww, wh, 16, 8, reqF, nil)
 	// Compare the value one working-pixel left of the edge with the value two
 	// full-res pixels left of the edge (same physical position).
 	wv := workMask[1*ww+(ww/2-1)]

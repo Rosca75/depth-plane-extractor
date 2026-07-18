@@ -58,6 +58,8 @@
             <div class="crop-handle" data-handle="w"></div>
           </div>
         </div>
+        <!-- Rubber band shown while dragging a refine rectangle (item 3) -->
+        <div id="refine-band" class="refine-band hidden"></div>
       </div>
       <!-- Busy overlay: shown while depth inference / export / copy runs.
            The bar tracks backend "progress" events (item 4). -->
@@ -100,6 +102,40 @@
           <span class="field-label">Morphology kernel <span id="morph-value" class="field-value">7 px</span></span>
           <input id="morph-kernel" type="range" min="0" max="21" step="1" value="7" disabled />
         </label>
+      </section>
+
+      <section class="panel-section">
+        <h2>Refine selection</h2>
+        <!-- Tool buttons: click to arm, click again to disarm (back to
+             pan/zoom). ＋ adds pixels to the selection, − removes them. -->
+        <div class="tool-row">
+          <button id="tool-wand-include" class="btn tool-btn" disabled
+                  title="Click a spot to ADD similar-coloured pixels to the selection">＋ Wand</button>
+          <button id="tool-wand-exclude" class="btn tool-btn" disabled
+                  title="Click a spot to REMOVE similar-coloured pixels from the selection">− Wand</button>
+          <button id="tool-rect-include" class="btn tool-btn" disabled
+                  title="Drag a rectangle to ADD its pixels to the selection">＋ Box</button>
+          <button id="tool-rect-exclude" class="btn tool-btn" disabled
+                  title="Drag a rectangle to REMOVE its pixels from the selection">− Box</button>
+        </div>
+        <label class="field">
+          <span class="field-label">Sensitivity <span id="refine-tolerance-value" class="field-value">25</span></span>
+          <input id="refine-tolerance" type="range" min="0" max="100" step="1" value="25" disabled />
+        </label>
+        <label class="field">
+          <span class="field-label">Zone radius <span id="refine-radius-value" class="field-value">whole image</span></span>
+          <input id="refine-radius" type="range" min="0" max="500" step="10" value="0" disabled />
+        </label>
+        <label class="field field-inline">
+          <input id="refine-contiguous" type="checkbox" checked disabled />
+          <span>Contiguous (uncheck to match the colour anywhere)</span>
+        </label>
+        <div class="button-row">
+          <button id="btn-refine-undo" class="btn" disabled title="Ctrl+Z">Undo</button>
+          <button id="btn-refine-redo" class="btn" disabled title="Ctrl+Y">Redo</button>
+          <button id="btn-refine-clear" class="btn" disabled>Clear</button>
+        </div>
+        <p class="panel-hint">Scroll to zoom, drag to pan (no tool armed), double-click to reset the view.</p>
       </section>
 
       <section class="panel-section">

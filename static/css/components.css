@@ -178,6 +178,39 @@ input:disabled, select:disabled { opacity: 0.45; cursor: not-allowed; }
   pointer-events: none;
 }
 
+/* ── Refine toolbox (item 3) ─────────────────────────────────────────── */
+.tool-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.tool-btn.selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 20%, var(--bg));
+}
+
+/* Rubber band while dragging a refine rectangle. Green = include (add),
+   red = exclude (remove) — the universal editor convention. */
+.refine-band {
+  position: absolute;
+  border: 1.5px dashed var(--ok, #38c172);
+  background: rgba(56, 193, 114, 0.15);
+  pointer-events: none;
+  z-index: 15;
+}
+
+.refine-band.exclude {
+  border-color: var(--danger, #e3342f);
+  background: rgba(227, 52, 47, 0.15);
+}
+
+.panel-hint {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
 /* ── Crop overlay (item 1) ───────────────────────────────────────────── */
 .crop-overlay {
   position: absolute;

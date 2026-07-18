@@ -76,6 +76,26 @@ export function apiCopyPlanesToClipboard(req) {
   return go().CopyPlanesToClipboard(req);
 }
 
+/** Applies one refine op (wand/rect include/exclude); resolves to RefineState. */
+export function apiRefineApply(op) {
+  return go().RefineApply(op);
+}
+
+/** Undoes the latest refine op; resolves to RefineState. */
+export function apiRefineUndo() {
+  return go().RefineUndo();
+}
+
+/** Re-applies the latest undone refine op; resolves to RefineState. */
+export function apiRefineRedo() {
+  return go().RefineRedo();
+}
+
+/** Drops all refine ops; resolves to RefineState. */
+export function apiRefineClear() {
+  return go().RefineClear();
+}
+
 /** Loads smartplanedetection_default.json; resolves to Settings. */
 export function apiLoadSettings() {
   return go().LoadSettings();

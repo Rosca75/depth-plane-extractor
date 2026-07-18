@@ -59,16 +59,48 @@ func upscaleLabelsNearest(labels []uint8, sw, sh, dw, dh int) []uint8 {
 	return out
 }
 
+// upscaleFloatNearest resizes a float32 plane with nearest-neighbour sampling
+// — used for the refine layer, whose values are the categories +1/0/−1
+// (interpolating them would invent half-refinements).
+func upscaleFloatNearest(src []float32, sw, sh, dw, dh int) []float32 {
+	out := make([]float32, dw*dh)
+	parallelFor(dh, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			sy := y * sh / dh
+			if sy >= sh {
+				sy = sh - 1
+			}
+			srcRow := src[sy*sw : (sy+1)*sw]
+			dstRow := out[y*dw : (y+1)*dw]
+			for x := 0; x < dw; x++ {
+				sx := x * sw / dw
+				if sx >= sw {
+					sx = sw - 1
+				}
+				dstRow[x] = srcRow[sx]
+			}
+		}
+	})
+	return out
+}
+
 // buildFullResMask rebuilds the stage-4 selection mask at original resolution:
-// upscaled labels + morphology/feather parameters scaled proportionally
-// (σ_export = σ_preview × originalWidth / workingWidth, same for the kernel).
-func buildFullResMask(labels []uint8, workW, workH, origW, origH int, req PreviewRequest) []float32 {
+// upscaled labels (+ upscaled refine layer) + morphology/feather parameters
+// scaled proportionally (σ_export = σ_preview × originalWidth / workingWidth,
+// same for the kernel).
+func buildFullResMask(labels []uint8, workW, workH, origW, origH int,
+	req PreviewRequest, refine []float32) []float32 {
+
 	fullLabels := upscaleLabelsNearest(labels, workW, workH, origW, origH)
+	var fullRefine []float32
+	if refine != nil {
+		fullRefine = upscaleFloatNearest(refine, workW, workH, origW, origH)
+	}
 	scale := float64(origW) / float64(workW)
 	scaledKernel := int(float64(req.MorphKernelPx)*scale + 0.5)
 	scaledFeather := req.FeatherPx * scale
 	return BuildSelectionMask(fullLabels, origW, origH,
-		req.PlaneIDs, scaledKernel, req.Invert, scaledFeather)
+		req.PlaneIDs, scaledKernel, req.Invert, scaledFeather, fullRefine)
 }
 
 // ---------------------------------------------------------------------------

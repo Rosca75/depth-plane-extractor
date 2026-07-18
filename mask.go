@@ -436,17 +436,24 @@ func boxBlurGaussian(mask []float32, w, h int, sigma float64) []float32 {
 }
 
 // BuildSelectionMask runs the full stage-4 chain for a set of planes:
-// binary mask → open/close morphology → optional invert → feather.
-// This is the single entry point app.go and export.go use, so preview and
-// export are guaranteed to apply the exact same operations in the same order.
+// binary mask → open/close morphology → optional invert → manual refinements
+// → feather. refine is the ±1 include/exclude layer from the refine toolbox
+// (nil = none); it applies BEFORE feathering so corrected edges are feathered
+// like everything else. This is the single entry point app.go and export.go
+// use, so preview and export are guaranteed to apply the exact same
+// operations in the same order.
 func BuildSelectionMask(labels []uint8, w, h int, planeIDs []int,
-	morphKernelPx int, invert bool, featherPx float64) []float32 {
+	morphKernelPx int, invert bool, featherPx float64, refine []float32) []float32 {
 
 	mask := BuildMask(labels, w, h, planeIDs)
-	mask = MorphOpenClose(mask, w, h, morphKernelPx)
+	// Morphology on an all-zero mask is pointless EDT work — skip it.
+	if len(planeIDs) > 0 {
+		mask = MorphOpenClose(mask, w, h, morphKernelPx)
+	}
 	if invert {
 		InvertMask(mask)
 	}
+	ApplyRefineLayer(mask, refine)
 	return FeatherMask(mask, w, h, featherPx)
 }
 

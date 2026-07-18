@@ -181,6 +181,8 @@ func (a *App) setImageAndInfer(original *image.RGBA, path string) (ImageInfo, er
 	a.cache.centroids = nil
 	a.cache.maskKey = ""
 	a.cache.mask = nil
+	// Refinements refer to pixels of the PREVIOUS image/crop — drop them.
+	a.resetRefineLocked()
 	a.cache.mu.Unlock()
 
 	a.emitProgress("load", 100, "Done")
@@ -348,10 +350,12 @@ const previewMaxEdge = 1200
 
 // maskCacheKey canonicalises the stage-4 inputs into a comparable string.
 // Two requests with the same key are guaranteed to produce the same mask.
-func maskCacheKey(planeIDs []int, morphKernelPx int, invert bool, featherPx float64) string {
+// refineVersion folds the refine toolbox state in: any wand/rect/undo/redo
+// bumps it, invalidating the cached mask.
+func maskCacheKey(planeIDs []int, morphKernelPx int, invert bool, featherPx float64, refineVersion int) string {
 	ids := append([]int(nil), planeIDs...) // copy before sorting — don't mutate the request
 	sort.Ints(ids)
-	return fmt.Sprintf("%v|k%d|i%t|f%.3f", ids, morphKernelPx, invert, featherPx)
+	return fmt.Sprintf("%v|k%d|i%t|f%.3f|r%d", ids, morphKernelPx, invert, featherPx, refineVersion)
 }
 
 // GetPlanePreview composites the currently selected planes over a transparent
@@ -366,9 +370,11 @@ func (a *App) GetPlanePreview(req PreviewRequest) (string, error) {
 	working := a.cache.working.(*image.RGBA)
 	w, h := a.cache.workingWidth, a.cache.workingHeight
 
-	// Nothing selected and not inverted: show the untouched working image so
-	// the user always sees SOMETHING sensible (frontend contract, BUILD.md).
-	if len(req.PlaneIDs) == 0 && !req.Invert {
+	// Nothing selected, not inverted, no refinements: show the untouched
+	// working image so the user always sees SOMETHING sensible. With
+	// refinements present the mask is still meaningful (wand-included pixels
+	// only — a legitimate way to work, item 8).
+	if len(req.PlaneIDs) == 0 && !req.Invert && a.cache.refineLayer == nil {
 		return encodePreviewPNG(downscaleForPreview(working))
 	}
 	if a.cache.labels == nil {
@@ -378,11 +384,11 @@ func (a *App) GetPlanePreview(req PreviewRequest) (string, error) {
 	// Stage 4: build (or reuse) the combined selection mask. The cache key
 	// covers every input that affects the mask, so a settings change that
 	// doesn't touch the mask (e.g. only the background colour) is free.
-	key := maskCacheKey(req.PlaneIDs, req.MorphKernelPx, req.Invert, req.FeatherPx)
+	key := maskCacheKey(req.PlaneIDs, req.MorphKernelPx, req.Invert, req.FeatherPx, a.cache.refineVersion)
 	maskStart := time.Now()
 	if a.cache.maskKey != key {
 		a.cache.mask = BuildSelectionMask(a.cache.labels, w, h,
-			req.PlaneIDs, req.MorphKernelPx, req.Invert, req.FeatherPx)
+			req.PlaneIDs, req.MorphKernelPx, req.Invert, req.FeatherPx, a.cache.refineLayer)
 		a.cache.maskKey = key
 	}
 	maskMs := time.Since(maskStart).Milliseconds()
@@ -472,7 +478,7 @@ func (a *App) outputSelection(req OutputRequest) (*image.RGBA, []float32, string
 	if a.cache.labels == nil {
 		return nil, nil, "", fmt.Errorf("planes not sliced yet — call SlicePlanes first")
 	}
-	if len(req.PlaneIDs) == 0 && !req.Invert {
+	if len(req.PlaneIDs) == 0 && !req.Invert && a.cache.refineLayer == nil {
 		return nil, nil, "", fmt.Errorf("no planes selected — toggle at least one plane chip")
 	}
 
@@ -499,7 +505,7 @@ func (a *App) outputSelection(req OutputRequest) (*image.RGBA, []float32, string
 	}
 
 	mask := buildFullResMask(a.cache.labels, a.cache.workingWidth, a.cache.workingHeight,
-		outW, outH, req.PreviewRequest)
+		outW, outH, req.PreviewRequest, a.cache.refineLayer)
 	return source, mask, a.cache.sourcePath, nil
 }
 
