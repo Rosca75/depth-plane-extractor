@@ -9,8 +9,11 @@ on:
       - "v*"
 
 env:
-  # Pinned ONNX Runtime version — keep in sync with models/README.md.
-  ONNXRUNTIME_VERSION: "1.20.1"
+  # Pinned ONNX Runtime version — keep in sync with models/README.md and the
+  # onnxRuntimeVersion constant in depth.go. The yalue/onnxruntime_go binding
+  # compiles against ORT_API_VERSION 26, so the DLL must be ONNX Runtime
+  # >= 1.26 or the app fails at startup with "Error setting ORT API base: 2".
+  ONNXRUNTIME_VERSION: "1.27.1"
   # Depth Anything V2 Small ONNX export, pinned release.
   MODEL_URL: "https://github.com/fabio-sim/Depth-Anything-ONNX/releases/download/v2.0.0/depth_anything_v2_vits.onnx"
 
