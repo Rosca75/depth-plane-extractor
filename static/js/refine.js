@@ -88,6 +88,30 @@ function armTool(tool) {
     state.refineTool === "" ? "grab" : "crosshair";
 }
 
+/**
+ * disarmTool() — drop back to the "hand" (pan) mode: clear any armed
+ * wand/box tool and abort a box drag that is mid-gesture. Bound to the Esc
+ * key so the user can quickly regain the ability to move around the image.
+ * Returns true if it actually changed anything (so the caller can decide
+ * whether to swallow the key press).
+ */
+function disarmTool() {
+  let changed = false;
+  // Cancel an in-progress box drag so no stray rectangle is left behind.
+  if (gesture && gesture.kind === "band") {
+    el("refine-band").classList.add("hidden");
+    gesture = null;
+    changed = true;
+  }
+  // Clear the armed tool, which restores the "grab" cursor via armTool("").
+  if (state.refineTool !== "") {
+    state.refineTool = ""; // armTool toggles, so blank it first
+    armTool("");
+    changed = true;
+  }
+  return changed;
+}
+
 /** runRefine(op) — send one op, update stacks, refresh the preview. */
 async function runRefine(op) {
   try {
@@ -278,6 +302,14 @@ export function initRefine() {
   el("btn-refine-clear").addEventListener("click", doClear);
   document.addEventListener("keydown", (e) => {
     if (!state.image || state.busy) return;
+    // Esc disarms the wand/box tool and returns to the "hand" (pan) mode.
+    // Guard against stealing Esc from an open modal dialog (load options,
+    // confirm) — those close themselves on Esc via their own handlers.
+    if (e.key === "Escape") {
+      if (document.querySelector("dialog[open]")) return;
+      if (disarmTool()) e.preventDefault();
+      return;
+    }
     if (!(e.ctrlKey || e.metaKey)) return;
     const k = e.key.toLowerCase();
     if (k === "z" && !e.shiftKey) {

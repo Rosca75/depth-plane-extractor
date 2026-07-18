@@ -172,35 +172,33 @@
   </div>
 
   <!-- Load options dialog (item 0): shown after picking a file, before the
-       backend loads it — keep as-is, reduce dimensions, or reduce quality. -->
+       backend loads it. Keep the original untouched, OR reduce dimensions
+       and/or quality — the two reductions are independent checkboxes, so any
+       combination is allowed. Leaving both unchecked keeps the original. -->
   <dialog id="load-options-dialog" class="app-dialog">
     <h3>Open image</h3>
     <p id="load-options-file" class="dialog-sub"></p>
+    <p class="dialog-sub">Leave both options off to keep the original dimensions and quality.</p>
 
     <label class="radio-row">
-      <input type="radio" name="load-mode" value="keep" checked />
-      <span>Keep original dimensions and quality</span>
-    </label>
-
-    <label class="radio-row">
-      <input type="radio" name="load-mode" value="resize" />
+      <input id="load-resize-on" type="checkbox" />
       <span>Reduce dimensions <em class="radio-hint">fastest — speeds up everything</em></span>
     </label>
     <div class="radio-detail">
       <label class="field">
         <span class="field-label">Scale <span id="load-resize-value" class="field-value">50%</span></span>
-        <input id="load-resize-pct" type="range" min="10" max="90" step="5" value="50" />
+        <input id="load-resize-pct" type="range" min="10" max="90" step="5" value="50" disabled />
       </label>
     </div>
 
     <label class="radio-row">
-      <input type="radio" name="load-mode" value="quality" />
+      <input id="load-quality-on" type="checkbox" />
       <span>Reduce quality <em class="radio-hint">same size, smaller exports</em></span>
     </label>
     <div class="radio-detail">
       <label class="field">
         <span class="field-label">JPEG quality <span id="load-quality-value" class="field-value">60</span></span>
-        <input id="load-quality-pct" type="range" min="10" max="90" step="5" value="60" />
+        <input id="load-quality-pct" type="range" min="10" max="90" step="5" value="60" disabled />
       </label>
     </div>
 

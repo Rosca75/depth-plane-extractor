@@ -56,27 +56,51 @@ function showEngineError(message) {
 }
 
 /**
- * askLoadOptions(path) — show the item-0 dialog (keep / reduce dimensions /
- * reduce quality) and resolve to a LoadRequest, or null if cancelled.
+ * askLoadOptions(path) — show the item-0 dialog and resolve to a LoadRequest,
+ * or null if cancelled. The two reductions (dimensions / quality) are
+ * independent checkboxes, so the user can keep the original (both off), reduce
+ * one, or reduce both at once. A reduction's slider is only read when its
+ * checkbox is ticked; otherwise the corresponding request field stays 0
+ * (meaning "no change"), exactly as the backend expects.
  */
 function askLoadOptions(path) {
   return new Promise((resolve) => {
     const dialog = document.getElementById("load-options-dialog");
     document.getElementById("load-options-file").textContent = path.split(/[\\/]/).pop();
 
+    const resizeOn = document.getElementById("load-resize-on");
+    const qualityOn = document.getElementById("load-quality-on");
+    const resizePct = document.getElementById("load-resize-pct");
+    const qualityPct = document.getElementById("load-quality-pct");
+    const resizeValue = document.getElementById("load-resize-value");
+    const qualityValue = document.getElementById("load-quality-value");
+
+    // A slider is only interactive while its checkbox is ticked — this makes
+    // the "leave off to keep original" rule obvious at a glance.
+    const syncEnabled = () => {
+      resizePct.disabled = !resizeOn.checked;
+      qualityPct.disabled = !qualityOn.checked;
+    };
+    // Keep the little value labels next to each slider in sync as they drag.
+    const syncResizeLabel = () => { resizeValue.textContent = `${resizePct.value}%`; };
+    const syncQualityLabel = () => { qualityValue.textContent = String(qualityPct.value); };
+
     const done = (result) => {
       dialog.close();
       okBtn.removeEventListener("click", onOk);
       cancelBtn.removeEventListener("click", onCancel);
       dialog.removeEventListener("cancel", onDialogCancel);
+      resizeOn.removeEventListener("change", syncEnabled);
+      qualityOn.removeEventListener("change", syncEnabled);
+      resizePct.removeEventListener("input", syncResizeLabel);
+      qualityPct.removeEventListener("input", syncQualityLabel);
       resolve(result);
     };
     const onOk = () => {
-      const mode = dialog.querySelector('input[name="load-mode"]:checked')?.value ?? "keep";
       done({
         path,
-        resizePct: mode === "resize" ? Number(document.getElementById("load-resize-pct").value) : 0,
-        recompressQuality: mode === "quality" ? Number(document.getElementById("load-quality-pct").value) : 0,
+        resizePct: resizeOn.checked ? Number(resizePct.value) : 0,
+        recompressQuality: qualityOn.checked ? Number(qualityPct.value) : 0,
       });
     };
     const onCancel = () => done(null);
@@ -87,6 +111,13 @@ function askLoadOptions(path) {
     okBtn.addEventListener("click", onOk);
     cancelBtn.addEventListener("click", onCancel);
     dialog.addEventListener("cancel", onDialogCancel);
+    resizeOn.addEventListener("change", syncEnabled);
+    qualityOn.addEventListener("change", syncEnabled);
+    resizePct.addEventListener("input", syncResizeLabel);
+    qualityPct.addEventListener("input", syncQualityLabel);
+    syncEnabled();
+    syncResizeLabel();
+    syncQualityLabel();
     dialog.showModal();
   });
 }
