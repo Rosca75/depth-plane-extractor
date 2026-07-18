@@ -22,6 +22,11 @@ export const state = {
   exportFormat: "png",
   jpgBackgroundHex: "#ffffff",
 
+  // Auto-k results (filled by SuggestPlaneCount): the suggestion the user
+  // can override, and the per-k silhouette scores shown under the slider.
+  suggestedK: 0,
+  silhouetteScores: null, // { 2: 0.68, 3: 0.70, … } or null before first run
+
   // UI flags.
   busy: false,           // true while a backend call is in flight
 };

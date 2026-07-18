@@ -14,12 +14,12 @@
 
     <!-- ══ Zone 1: top bar ══════════════════════════════════════════════ -->
     <header class="top-bar">
-      <button id="btn-open" class="btn btn-primary" disabled title="Available in a later build phase">
+      <button id="btn-open" class="btn btn-primary">
         Open image…
       </button>
       <span id="image-path" class="image-path" title="">No image loaded</span>
       <div class="top-bar-right">
-        <button id="btn-auto-k" class="btn" disabled title="Available in a later build phase">
+        <button id="btn-auto-k" class="btn" disabled>
           Auto-detect planes
         </button>
         <span id="app-version" class="app-version">v…</span>
@@ -34,6 +34,13 @@
         <p class="drop-hint-sub">JPG or PNG · depth planes are computed locally, nothing leaves your machine</p>
       </div>
       <img id="preview-image" class="preview-image hidden" alt="Plane preview" />
+      <!-- Busy overlay: shown while depth inference runs (LoadImage) -->
+      <div id="preview-busy" class="preview-busy hidden">
+        <div class="spinner"></div>
+        <p id="preview-busy-text">Analyzing depth…</p>
+      </div>
+      <!-- Unobtrusive stage timing, e.g. "preview 42 ms" (BUILD.md Phase 5.4) -->
+      <span id="preview-timing" class="preview-timing hidden"></span>
     </main>
 
     <!-- ══ Zone 3: settings panel ═══════════════════════════════════════ -->
@@ -44,6 +51,8 @@
           <span class="field-label">Plane count <span id="plane-count-value" class="field-value">Auto</span></span>
           <input id="plane-count" type="range" min="0" max="6" step="1" value="0" disabled />
         </label>
+        <!-- Silhouette scores from Auto-detect, so the user sees how close the call was -->
+        <div id="silhouette-scores" class="silhouette-scores hidden"></div>
         <div id="plane-chips" class="plane-chips">
           <!-- Plane chips are rendered here by planes.js once an image is sliced -->
           <span class="plane-chips-empty">No planes yet</span>
@@ -58,7 +67,7 @@
         <h2>Edges</h2>
         <label class="field">
           <span class="field-label">Feather <span id="feather-value" class="field-value">4 px</span></span>
-          <input id="feather" type="range" min="0" max="50" step="1" value="4" disabled />
+          <input id="feather" type="range" min="0" max="50" step="0.5" value="4" disabled />
         </label>
         <label class="field">
           <span class="field-label">Morphology kernel <span id="morph-value" class="field-value">7 px</span></span>
@@ -80,10 +89,10 @@
           <input id="jpg-background" type="color" value="#ffffff" disabled />
         </label>
         <div class="button-row">
-          <button id="btn-copy" class="btn" disabled title="Available in a later build phase">Copy</button>
-          <button id="btn-export" class="btn btn-primary" disabled title="Available in a later build phase">Export…</button>
+          <button id="btn-copy" class="btn" disabled>Copy</button>
+          <button id="btn-export" class="btn btn-primary" disabled>Export…</button>
         </div>
-        <button id="btn-save-settings" class="btn btn-ghost" disabled title="Available in a later build phase">
+        <button id="btn-save-settings" class="btn btn-ghost" disabled>
           Save settings
         </button>
       </section>

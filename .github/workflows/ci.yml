@@ -44,3 +44,8 @@ jobs:
 
       - name: Build
         run: go build -v ./...
+
+      # Unit tests only — inference tests skip themselves when the model and
+      # ONNX Runtime library are absent (they always are in CI).
+      - name: Test
+        run: go test ./...

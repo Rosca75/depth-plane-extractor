@@ -73,6 +73,7 @@ wails build -platform windows/amd64    # production build → build/bin/
 | Plane count | Auto, 2–6 | Auto | Auto runs a silhouette-score sweep and suggests the best k |
 | Feather | 0–50 px | 4 px | Gaussian σ of the mask blur — the soft-edge control |
 | Morphology kernel | 0–21 px | 7 px | Open/close cleanup of speckles and holes |
+| Invert selection | on/off | off | Export everything EXCEPT the chosen planes |
 | Export format | PNG / JPG | PNG | PNG keeps transparency; JPG flattens |
 | JPG background | any colour | white | Only used for JPG export |
 

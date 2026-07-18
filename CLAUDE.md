@@ -40,9 +40,12 @@ smart-depth-plane-extractor/
 ├── app.go             App struct — all public methods bound to the JS frontend
 ├── types.go           Shared API types + pipeline cache + job state (no logic)
 ├── depth.go           ONNX session lifecycle, preprocessing, inference, depth cache
+├── imageio.go         Image decode, EXIF orientation (hand-rolled APP1 parser), working copy
 ├── slicer.go          1-D k-means over depth, auto-k via silhouette score
 ├── mask.go            Plane→mask, morphological open/close, Gaussian feather
-├── export.go          RGBA PNG / JPG-on-background writers + Windows clipboard (PNG format)
+├── export.go          Full-res label upscale, PNG/JPG writers, naming, overwrite guard
+├── clipboard_windows.go  Win32 clipboard: registered "PNG" format + CF_DIBV5 fallback
+├── clipboard_other.go    Non-Windows stub (keeps the CI build matrix green)
 ├── settings.go        smartplanedetection_default.json load/save
 ├── *_test.go          Unit tests per module
 ├── wails.json         Wails config (name, author, empty frontend:* fields)
