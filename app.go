@@ -94,13 +94,16 @@ func (a *App) SelectImageFile() (string, error) {
 	})
 }
 
-// LoadImage decodes the image at `path`, honours its EXIF orientation, builds
+// LoadImage decodes the image described by the request, honours its EXIF
+// orientation, applies the chosen load option (item 0: keep as-is, reduce
+// dimensions by a percentage, or re-encode at a lower JPEG quality), builds
 // the ≤ 2048 px working copy (stage 1), runs ONNX depth inference (stage 2)
 // and fills the pipeline cache. A second call replaces the cache wholesale.
 //
-// This is the ONLY place stage 2 runs — inference happens exactly once per
-// loaded image, never on a settings change (CLAUDE.md §7.2).
-func (a *App) LoadImage(path string) (ImageInfo, error) {
+// Together with CropImage/ResetCrop this is the ONLY place stage 2 runs —
+// inference happens exactly once per loaded (or re-cropped) image, never on a
+// settings change (CLAUDE.md §7.2).
+func (a *App) LoadImage(req LoadRequest) (ImageInfo, error) {
 	// Without a working depth engine there is nothing useful we can do —
 	// return the stored actionable message (download URLs and all).
 	if a.engine == nil {
@@ -110,12 +113,46 @@ func (a *App) LoadImage(path string) (ImageInfo, error) {
 		return ImageInfo{}, fmt.Errorf("depth engine is not initialised")
 	}
 
-	// Stage 1: decode + EXIF orientation + working copy.
+	// Stage 1: decode + EXIF orientation.
 	a.emitProgress("load", 5, "Decoding image…")
-	original, err := loadImageFile(path)
+	master, err := loadImageFile(req.Path)
 	if err != nil {
 		return ImageInfo{}, err
 	}
+
+	// Load option: reduce QUALITY — re-encode as JPEG at the requested
+	// quality and decode again, in memory. The pixel count is unchanged (so
+	// interactive speed barely moves) but fine detail and noise are gone,
+	// which makes every later export/copy encode smaller and faster.
+	if req.RecompressQuality >= 1 && req.RecompressQuality <= 99 {
+		a.emitProgress("load", 12, "Re-encoding at reduced quality…")
+		master, err = recompressJPEG(master, req.RecompressQuality)
+		if err != nil {
+			return ImageInfo{}, err
+		}
+	}
+
+	// Load option: reduce DIMENSIONS — the real performance lever. Everything
+	// downstream (working copy, masks, export) scales with this.
+	if req.ResizePct >= 10 && req.ResizePct <= 99 {
+		a.emitProgress("load", 18, fmt.Sprintf("Resizing to %d%%…", req.ResizePct))
+		master = resizeRGBA(master, req.ResizePct)
+	}
+
+	// Fill the master + source path under lock, then run the shared
+	// working-copy + inference path against the full (uncropped) image.
+	a.cache.mu.Lock()
+	a.cache.sourcePath = req.Path
+	a.cache.master = master
+	a.cache.mu.Unlock()
+
+	return a.setImageAndInfer(master, req.Path)
+}
+
+// setImageAndInfer is the shared tail of LoadImage, CropImage and ResetCrop:
+// it makes `original` the current image, rebuilds the working copy, runs
+// depth inference and resets every downstream pipeline stage.
+func (a *App) setImageAndInfer(original *image.RGBA, path string) (ImageInfo, error) {
 	a.emitProgress("load", 25, "Preparing working copy…")
 	working := makeWorkingCopy(original)
 
@@ -131,10 +168,9 @@ func (a *App) LoadImage(path string) (ImageInfo, error) {
 	inferenceMs := time.Since(start).Milliseconds()
 	a.emitProgress("load", 90, "Caching depth map…")
 
-	// Replace the whole cache under lock: a new image invalidates every
-	// downstream stage (labels, masks) as well.
+	// Replace the downstream cache under lock: a new (or re-cropped) image
+	// invalidates every later stage — labels, masks and refinements.
 	a.cache.mu.Lock()
-	a.cache.sourcePath = path
 	a.cache.original = original
 	a.cache.working = working
 	a.cache.workingWidth = w
@@ -156,6 +192,88 @@ func (a *App) LoadImage(path string) (ImageInfo, error) {
 		WorkingHeight: h,
 		InferenceMs:   inferenceMs,
 	}, nil
+}
+
+// CropImage crops the CURRENT image to the given fractional rectangle
+// (item 1) and re-runs the pipeline on the cropped region, so plane detection
+// concentrates on exactly the zone the user cares about. Crops compose: a
+// second crop applies to the already-cropped image. The pre-crop master is
+// kept in the cache, so ResetCrop always restores the full photo — the source
+// file itself is never touched (§7.1).
+func (a *App) CropImage(req CropRequest) (ImageInfo, error) {
+	a.cache.mu.Lock()
+	current, _ := a.cache.original.(*image.RGBA)
+	path := a.cache.sourcePath
+	a.cache.mu.Unlock()
+	if current == nil {
+		return ImageInfo{}, fmt.Errorf("no image loaded — open an image first")
+	}
+
+	w, h := current.Bounds().Dx(), current.Bounds().Dy()
+	x0, y0, x1, y1 := cropRectPixels(req, w, h)
+	if x1-x0 < minCropEdge || y1-y0 < minCropEdge {
+		return ImageInfo{}, fmt.Errorf("crop area too small — keep at least %d×%d pixels", minCropEdge, minCropEdge)
+	}
+
+	// Copy the sub-rectangle into a fresh, origin-anchored RGBA. SubImage
+	// alone would share pixels AND keep the huge backing array alive.
+	cropped := image.NewRGBA(image.Rect(0, 0, x1-x0, y1-y0))
+	for y := y0; y < y1; y++ {
+		srcOff := y*current.Stride + x0*4
+		dstOff := (y - y0) * cropped.Stride
+		copy(cropped.Pix[dstOff:dstOff+(x1-x0)*4], current.Pix[srcOff:srcOff+(x1-x0)*4])
+	}
+
+	return a.setImageAndInfer(cropped, path)
+}
+
+// ResetCrop restores the full uncropped image and re-runs the pipeline on it.
+func (a *App) ResetCrop() (ImageInfo, error) {
+	a.cache.mu.Lock()
+	master, _ := a.cache.master.(*image.RGBA)
+	path := a.cache.sourcePath
+	a.cache.mu.Unlock()
+	if master == nil {
+		return ImageInfo{}, fmt.Errorf("no image loaded — open an image first")
+	}
+	return a.setImageAndInfer(master, path)
+}
+
+// minCropEdge is the smallest crop dimension we accept — below this the
+// depth model input becomes meaningless upscaled mush.
+const minCropEdge = 32
+
+// cropRectPixels converts a fractional CropRequest into clamped, ordered
+// pixel coordinates on a w×h image.
+func cropRectPixels(req CropRequest, w, h int) (int, int, int, int) {
+	clamp01 := func(v float64) float64 {
+		if v < 0 {
+			return 0
+		}
+		if v > 1 {
+			return 1
+		}
+		return v
+	}
+	fx0, fx1 := clamp01(req.X0), clamp01(req.X1)
+	fy0, fy1 := clamp01(req.Y0), clamp01(req.Y1)
+	if fx1 < fx0 {
+		fx0, fx1 = fx1, fx0
+	}
+	if fy1 < fy0 {
+		fy0, fy1 = fy1, fy0
+	}
+	x0 := int(fx0*float64(w) + 0.5)
+	x1 := int(fx1*float64(w) + 0.5)
+	y0 := int(fy0*float64(h) + 0.5)
+	y1 := int(fy1*float64(h) + 0.5)
+	if x1 > w {
+		x1 = w
+	}
+	if y1 > h {
+		y1 = h
+	}
+	return x0, y0, x1, y1
 }
 
 // defaultSeed is the RNG seed used when the frontend doesn't request a

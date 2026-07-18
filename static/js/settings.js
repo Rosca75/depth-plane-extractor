@@ -111,7 +111,7 @@ export function enableControls() {
   for (const id of [
     "plane-count", "feather", "morph-kernel",
     "export-format", "export-scale", "invert-selection",
-    "btn-copy", "btn-export", "btn-save-settings", "btn-auto-k",
+    "btn-copy", "btn-export", "btn-save-settings", "btn-auto-k", "btn-crop",
   ]) {
     document.getElementById(id).disabled = false;
   }

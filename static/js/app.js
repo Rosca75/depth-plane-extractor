@@ -9,6 +9,7 @@ import { initPlanes } from "./planes.js";
 import { initSettings } from "./settings.js";
 import { initPreview } from "./preview.js";
 import { initExport } from "./export.js";
+import { initCrop } from "./crop.js";
 
 async function init() {
   // Prove the Go ↔ JS bridge works: fetch the version from the Go backend
@@ -28,6 +29,7 @@ async function init() {
   initSettings();
   initPreview();
   initExport();
+  initCrop();
 }
 
 document.addEventListener("DOMContentLoaded", init);

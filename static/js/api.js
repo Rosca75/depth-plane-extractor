@@ -21,9 +21,26 @@ export function apiSelectImageFile() {
   return go().SelectImageFile();
 }
 
-/** Loads + decodes an image and runs depth inference; resolves to ImageInfo. */
-export function apiLoadImage(path) {
-  return go().LoadImage(path);
+/**
+ * Loads + decodes an image and runs depth inference; resolves to ImageInfo.
+ * req = { path, resizePct, recompressQuality } — the item-0 load options
+ * (0 = keep as-is for both numeric fields).
+ */
+export function apiLoadImage(req) {
+  return go().LoadImage(req);
+}
+
+/**
+ * Crops the current image to a fractional rect {x0,y0,x1,y1} (0–1) and
+ * re-runs the pipeline on the cropped region; resolves to ImageInfo.
+ */
+export function apiCropImage(rect) {
+  return go().CropImage(rect);
+}
+
+/** Restores the uncropped image and re-runs the pipeline; resolves to ImageInfo. */
+export function apiResetCrop() {
+  return go().ResetCrop();
 }
 
 /** Slices the cached depth map into planes; resolves to SliceResult. */

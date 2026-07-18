@@ -27,6 +27,24 @@ type ImageInfo struct {
 	InferenceMs   int64  `json:"inferenceMs"`   // depth inference duration in milliseconds
 }
 
+// LoadRequest describes how to open an image (item 0): as-is, with the
+// dimensions reduced by a percentage, or re-encoded at a lower JPEG quality.
+type LoadRequest struct {
+	Path              string `json:"path"`              // absolute path of the file to open
+	ResizePct         int    `json:"resizePct"`         // 10–99 = downscale dimensions to this %; 0/100 = keep
+	RecompressQuality int    `json:"recompressQuality"` // 1–99 = JPEG re-encode in memory at this quality; 0 = keep
+}
+
+// CropRequest is a crop rectangle expressed as FRACTIONS (0–1) of the current
+// image (item 1). Fractions survive every resolution difference between the
+// preview the user drew on and the original the backend crops.
+type CropRequest struct {
+	X0 float64 `json:"x0"` // left   edge, 0–1
+	Y0 float64 `json:"y0"` // top    edge, 0–1
+	X1 float64 `json:"x1"` // right  edge, 0–1
+	Y1 float64 `json:"y1"` // bottom edge, 0–1
+}
+
 // SliceRequest asks the backend to slice the cached depth map into planes.
 type SliceRequest struct {
 	PlaneCount int   `json:"planeCount"` // number of depth planes (k in k-means)
@@ -137,7 +155,8 @@ type pipelineCache struct {
 
 	// --- Stage 1: decode + working copy ---
 	sourcePath    string      // absolute path of the loaded image
-	original      image.Image // full-resolution decoded image (EXIF-corrected)
+	master        image.Image // the loaded image BEFORE any crop (EXIF-corrected, load options applied) — kept so "Reset crop" is always possible
+	original      image.Image // the current image (master, possibly cropped)
 	working       image.Image // downscaled copy, ≤ 2048 px longest edge
 	workingWidth  int         // cached working-copy dimensions
 	workingHeight int

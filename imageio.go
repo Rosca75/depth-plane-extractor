@@ -10,14 +10,15 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"image"
 	"image/draw"
-	// Registering the decoders: the blank imports below teach image.Decode
-	// how to read JPEG and PNG files. Without them Decode returns
-	// "image: unknown format".
-	_ "image/jpeg"
+	// image/jpeg is imported normally (not blank) because recompressJPEG
+	// encodes/decodes in memory; importing it also registers the decoder for
+	// image.Decode. image/png is decode-registration only.
+	"image/jpeg"
 	_ "image/png"
 	"os"
 
@@ -68,6 +69,40 @@ func toRGBA(src image.Image) *image.RGBA {
 	dst := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
 	// draw.Src copies pixels 1:1 (no alpha blending against the destination).
 	draw.Draw(dst, dst.Bounds(), src, b.Min, draw.Src)
+	return dst
+}
+
+// recompressJPEG implements the "reduce quality" load option (item 0): the
+// image is JPEG-encoded at the requested quality and decoded again, all in
+// memory. The source FILE is never rewritten (§7.1) — only the in-memory copy
+// the pipeline works on loses the fine detail, which shrinks every later
+// export and clipboard encode.
+func recompressJPEG(img *image.RGBA, quality int) (*image.RGBA, error) {
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
+		return nil, fmt.Errorf("in-memory recompress failed: %w", err)
+	}
+	decoded, err := jpeg.Decode(&buf)
+	if err != nil {
+		return nil, fmt.Errorf("in-memory recompress decode failed: %w", err)
+	}
+	return toRGBA(decoded), nil
+}
+
+// resizeRGBA implements the "reduce dimensions" load option (item 0): both
+// edges are scaled by pct/100 with the same CatmullRom kernel used everywhere
+// else in the pipeline.
+func resizeRGBA(img *image.RGBA, pct int) *image.RGBA {
+	w := img.Bounds().Dx() * pct / 100
+	h := img.Bounds().Dy() * pct / 100
+	if w < 1 {
+		w = 1
+	}
+	if h < 1 {
+		h = 1
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	xdraw.CatmullRom.Scale(dst, dst.Bounds(), img, img.Bounds(), xdraw.Src, nil)
 	return dst
 }
 

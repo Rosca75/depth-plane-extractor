@@ -45,7 +45,7 @@ async function doRefresh() {
     const ms = Math.round(performance.now() - t0);
 
     img.src = `data:image/png;base64,${b64}`;
-    img.classList.remove("hidden");
+    document.getElementById("preview-frame").classList.remove("hidden");
     document.getElementById("preview-drop-hint").classList.add("hidden");
 
     // The unobtrusive timing badge keeps the <150 ms promise honest.
