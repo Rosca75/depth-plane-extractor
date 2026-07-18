@@ -50,6 +50,12 @@ var (
 	procGlobalLock   = kernel32.NewProc("GlobalLock")
 	procGlobalUnlock = kernel32.NewProc("GlobalUnlock")
 	procGlobalFree   = kernel32.NewProc("GlobalFree")
+	// RtlMoveMemory = memcpy as a Win32 call. Used instead of a Go-side copy
+	// because converting GlobalLock's raw uintptr back into a Go pointer
+	// trips `go vet`'s unsafe.Pointer check (a Go GC could in theory move
+	// memory between the conversion and the copy). Keeping the copy on the
+	// Win32 side avoids the conversion entirely.
+	procRtlMoveMemory = kernel32.NewProc("RtlMoveMemory")
 )
 
 // putBytesOnClipboard copies data into a global memory block and hands it to
@@ -67,10 +73,13 @@ func putBytesOnClipboard(format uintptr, data []byte) error {
 		procGlobalFree.Call(hMem)
 		return fmt.Errorf("GlobalLock failed")
 	}
-	// unsafe.Slice reinterprets the raw pointer as a Go byte slice of the
-	// right length so plain copy() can fill it.
-	dst := unsafe.Slice((*byte)(unsafe.Pointer(ptr)), len(data))
-	copy(dst, data)
+	// Copy the bytes with RtlMoveMemory (Win32 memcpy). The
+	// unsafe.Pointer→uintptr conversion of &data[0] INSIDE the Call
+	// expression is the one pattern the Go runtime and `go vet` sanction
+	// for syscalls; see the procRtlMoveMemory comment above.
+	if len(data) > 0 {
+		procRtlMoveMemory.Call(ptr, uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)))
+	}
 	procGlobalUnlock.Call(hMem)
 
 	if r, _, _ := procSetClipboardData.Call(format, hMem); r == 0 {
